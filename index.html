@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Переводчик</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Переводчик">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0E1420">
+<meta name="robots" content="noindex,nofollow">
+<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAMAAAAKE/YAAAAAkFBMVEX//////v7+//7+/v/+/v7+/v39/v79/f37/vz7+/vx8vLK5dVl148lxmAjzGEiyF8ixV4hxV2+wMMixF4iwl0gvVoTwVSSlZolo1ZGV1cmRD0fKDEPHyQSGiQQFyIQFiIPFSEOFiEOFSANFiAOFCAOFB8NFB8OEx8NEx8MEx8OER8MER4JDhsJCRoABhMAAxAk+BPJAAAJ+UlEQVR42u2daXeiwBKGuYSrIhFRSBQIi07fCRMW//+/u9UsTassDTREzqG+zJxJHB/Lt2vp6lYBzdCEBXqBXqAX6AV6gV6gF+gFeoFeoBfoBXqBXqBfE/ra034N+nK5XH96WvrgyaGvFxTFcfjV037iOP7hji20IP/EV9s6nz962vlsWV9xyBm7ERqQv6zzXlXVfU+Dh6ofZxuwp4K+xK71oaq6YRh6T4OHGntVO3/FPJ0tNASM2Dqre0PXBppuaKphgbTHh76i0FJVCnlXaWzcgH12+UlEqGWOz6phlMSHw2eVHVi9zZO6FjoEZoIMwLvde6UdWJ2tnp2f66jQl9gizDvtU3tXthuhyt4/GaExdTgq9B3z4fCuYL7VpsLYoYHaii/jQV9/XCKO3ecOkMWNKFb4edPB05qu7W0+shZaHL37fN8KG1Gotk7QWCDRaNDXn6+PvZ5rYwfMFKaYWS9obgIRmh19OCiEWdw8ebwz9Dm8jKbps6oX4iDMq+GeBrN5hL0K6Etk5+LQQBwF4ErYKGV03mavoSs0J30ITeqgHL0SlB2VCJW+0OfRoM8EWhE3BTNOisR6Quv7D5eDPqqgSQbHoUPMlLzd3eXr/tBfo0CXAQ/UIRYLTrmH6wnNSdQt0HnMeIJ7behM0uICPZE8VvOCFuemaQh5ch7yhO1B280DWjsoYqmPA9XHvjD0XRo/Qho/FPbK0IfdZpXnF1DI8Z2k8e0LywOKD1Ka4j838jazTc/SdApojW5cxM1qWLs1FTSoekO1W6I4sAmYBBpTy7wa28mgMbUiCDODBmrtnTRdYr5HI744NGw+UjFkJp7GAsmD9UrcksZWfHXowtGYcVBjO6GmywJVOQxrbKfzdFFo0FX1i0PTjWLZ3b44NN5kynfEVu8zgS6r07tthGbohhHdJNBkN08UNzsGaDw51OqHodo0BdOxytE10Lqh4xHtvmHubExRTxddwMPGWBW0DrNZmClblt004v8TtBm/JuDBpxXQgAxT8AscO4jDBguYbFiPWEQO7OimblzX1Q84bxCHf8D+NlgQDMduga5x9BM0uBmG9kD8l/UtrjY2bLZtsdWDox+hDXAzIKfE377r+VFPQ57roVbsJmjYKShmnE87THfDTwO7OUNGbpjcktjuaRE8OPL8FuoGaOzowpSHwf2WHjPjoVX4J0OObsg8HY/bnqYcT6Zzi12/kbrR09Tc/iGH0AN9PEgJUmY3vNmn+uaM0bYn6xa5TdSNC5E6IfGQrKmjE9jPQSoNN3FO8BZIsixLPW0ty2tBkAHb9+upm6NH7WGU8t8NGKOk2kDoZoKX8ZMOM0nG3gZp11Iz1NMtsx+oJjCzH8QnQJYEHgbYR6eQCH9oLOjUz0Fy4uBlytuKE3vjQOMZW4gFjcDPssDRMHXkV1MPhDZycbg3zsyY+pigaoEMgy4c7SamyEnONPXp5o4AnSsahY4irDkz49BpJT4bNFBTB8XaQoeNoUcQRyGQSlU3DvQZ1HGBvIIie7uWhDGozcRjhbYYoXN1jOTo1NWxzx86jR0hUqT1GNAga6uKWkADVmIG7ScmmzhwUUJM6hRAWA5eMYpa3+N1OJo6sqXosUFfQ7tLlPaSIwu0BFUQZVtBYnqMEyImaFZX59AoZoLGb3VyI3Z8Y3uhdsQIfQ2/DE1nhMYBj81rZuQQi02mbLReZ0Gv6wFZTtBrQUHf5An80GF6pWuBHZpNIJ2gsTqc8gkcttXbCZo+18sHWpLM2CufAEosFn10goZzbpha5wYN6gjvt2VclhqrGzRQO2dVM3hBE3X89fwO+ugIDTdzQmtP3WUYBo0TspfJAjIz/MVLTEniDo0vuthnVeUCDeqI/MzBR/Pmpv9/yKCPztBYIpF1rik7sGnM0GXsiLb535j00QMaLubFsW08V0+6pqZmsEKLshVhdXiRLeYr0ostWRoDGivbfS75gNmyLWy412KAhsInUweOdDk/8qP29N8PuqpONfAGTYS3/OOAFZrShGCy64MbNGygw7QnMzboN+JdvPqEU5KuRJCK3PZqeUEbKjWhYoPGbZOXcWIdK06YaoWhpuUEDcx2OVVjhc7VkUpaegOQTB/mNNAps4s6QadVcb4OQcbkJfjtL5cLdDqouKBu0GnTlP26BwmFiAVeQ1srwAMa3yq8m7gyQufxAkIztMC049v0wQH6+SYkC3QJmQc5TOJmrUDb6x0OXXF7kwVaFo8ZI5YDhpaLoJdpfFRovJ/0eLuXCRqe+G7h/Rf32D5TKzAQGt+Sja8X1Bn6XsLrAsUlreJ6NGhcboToirpDy2+FOkjeLmu+tlQ+CDotNyruq7NAU25V1tme2FrxAuJ8aSTorNyoHsC3QGN1lAImlr8QFPiNrcAA6LtyoyN0qQ4IFUdip0fJ8IbW9nS50RGaLDqsj5hY5vwi34wArX7Q5UY3aImEtxSRWLnXFDXpoze0fl9udIOW3woh1FizPnpCh18NzO3QlDqqDZfYImdo9OM2ffBCG/SKUof/YIS6oRXoCY2+v6+oNzS97Rg+Hv1h0EdfaHRF/aEpdQSPR3/ISmx5fC9o1B8aNpacf34u3cejP3nThWs/UX4h6Psi48HIjxpagd+Alog6YLlJd4eEZElxg1Z9/AI0qMMLUM0eR/mCGvTxC9C0Op4kUP6woRX4BWgYWeSLrWJfpnwbGqZG00MD1r+GsEbpozZUTw8tNwcIFn1MD02NO6t27eCNcPMfu3Wt4ljQQVBTXK6FIxkqV4oWiPLBc1KjD0nCTfEY0H7N5idAl/P7qvei9RfSapx1Nt4NetyjE4yHVLpCe/XLqDyTIvT6hQ6HVDqvRGcrSaN4ei2ZrIdUXkYfa0kJGY+4dV+JMFwb64hblTq4QI/lanB0MIqnM1dDfpGlURztjQY9jqsh3lUzc/is3qApwQw9QI1GhY7gXC/nQ99bK/FYD333o/ZSaokr863uUgAv6MCLnaPwH07OhrGdYt0c9osMvamj+CTDQTouyHD5InE7XBnpTe2jm3XE76y8GioTxWy65sLpk77zO0tukphHOTu5yGaV5ahififkrtyIH0+eP4PvJ7F1gutmzEqo7FWS0Au63d0advvR8+Nb4tgmm1U2YTB1/F/Xq31D72zCHcowStgsOj2FyaIr7HaJcjh2QM8pmgwuXJ4eJUJBoyk+cj/obMi/mdt7iaxrblyM+D0BnbGdm3VPnUOjab/coCO1m9h3VUvrkOYVvpEhcHD+LxufWUDDplgEy5HkmZlAQ6iBjeAiiMwFGvmwQVksx9lA4013K1+OM4KGzWAny+lzgkZOlOX0WUEj71+a0+cFjXwvy+mzgk5nYEA9M2hYjpDT5waNcE6fHTTk9MAujw/N5SusPNTK/ILfu+X7yzecLdAL9Bzs/2nLtkluaAiyAAAAAElFTkSuQmCC">
+<style>
+  :root {
+    --bg: #0E1420;
+    --text: #F4F6FA;
+    --muted: #8D97A8;
+    --line: #232C3D;
+    --green: #22C55E;
+    --green-down: #16A34A;
+    --red: #EF4444;
+    --red-down: #DC2626;
+    --blue: #4C8DF6;
+    --amber: #F5A524;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    touch-action: manipulation;
+  }
+  main {
+    height: 100dvh;
+    max-width: 520px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding:
+      calc(env(safe-area-inset-top) + 22px)
+      calc(env(safe-area-inset-right) + 20px)
+      calc(env(safe-area-inset-bottom) + 18px)
+      calc(env(safe-area-inset-left) + 20px);
+  }
+  header h1 { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; }
+  header p { margin: 6px 0 0; font-size: 17px; color: var(--muted); }
+
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 18px; padding: 10px 0; }
+  .now { display: flex; align-items: center; gap: 16px; }
+  .dot { flex: none; width: 22px; height: 22px; border-radius: 50%; background: #3A455A; position: relative; }
+  .dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; opacity: 0; }
+  #status { margin: 0; font-size: 34px; line-height: 1.12; font-weight: 700; letter-spacing: -0.015em; }
+  #timer { margin-left: auto; font-size: 22px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  #hint { margin: 0; min-height: 1.4em; font-size: 18px; line-height: 1.4; color: var(--muted); }
+
+  body[data-view="connecting"] .dot { background: var(--amber); }
+  body[data-view="listening"] .dot { background: var(--green); }
+  body[data-view="speaking"] .dot { background: var(--blue); }
+  body[data-view="error"] .dot { background: var(--red); }
+  body[data-view="connecting"] .dot::after,
+  body[data-view="listening"] .dot::after,
+  body[data-view="speaking"] .dot::after { animation: ping 1.4s ease-out infinite; }
+  @keyframes ping { 0% { transform: scale(1); opacity: .55; } 100% { transform: scale(2.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .dot::after { animation: none !important; } }
+
+  #phrases { border-top: 1px solid var(--line); padding-top: 16px; display: grid; gap: 8px; overflow: hidden; }
+  #phrases[hidden] { display: none; }
+  #heard { margin: 0; font-size: 17px; line-height: 1.35; color: var(--muted); }
+  #said { margin: 0; font-size: 25px; line-height: 1.25; font-weight: 600; -webkit-user-select: text; user-select: text; }
+  #heard, #said { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+  #heard { -webkit-line-clamp: 3; }
+  #said { -webkit-line-clamp: 5; }
+
+  .buttons { display: grid; gap: 14px; }
+  .btn {
+    appearance: none; border: 0; width: 100%; height: 96px; border-radius: 26px;
+    font: inherit; font-size: 27px; font-weight: 800; letter-spacing: .03em; color: #fff;
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    transition: transform .06s ease, opacity .15s ease, background-color .1s ease;
+  }
+  .btn svg { width: 30px; height: 30px; flex: none; }
+  .btn:active:not(:disabled) { transform: scale(.985); }
+  .btn:disabled { opacity: .22; }
+  #start { background: var(--green); color: #06220F; }
+  #start:active:not(:disabled) { background: var(--green-down); }
+  #stop { background: var(--red); }
+  #stop:active:not(:disabled) { background: var(--red-down); }
+  footer { margin-top: 6px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #4A5568; }
+  footer a { color: var(--muted); font-size: 15px; padding: 10px 0; text-underline-offset: 3px; }
+
+  @media (max-height: 620px) {
+    header h1 { font-size: 24px; } #status { font-size: 28px; } .btn { height: 78px; font-size: 23px; } #said { font-size: 21px; }
+  }
+</style>
+</head>
+<body data-view="idle">
+<main>
+  <header>
+    <h1>Переводчик</h1>
+    <p>русский ⇄ турецкий</p>
+  </header>
+
+  <section class="stage" aria-live="polite">
+    <div class="now">
+      <span class="dot" aria-hidden="true"></span>
+      <h2 id="status">Готов</h2>
+      <span id="timer"></span>
+    </div>
+    <p id="hint">Нажмите «Начать» и говорите</p>
+    <div id="phrases" hidden>
+      <p id="heard"></p>
+      <p id="said"></p>
+    </div>
+  </section>
+
+  <div class="buttons">
+    <button id="start" class="btn" type="button">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a4 4 0 0 0 4-4V6a4 4 0 0 0-8 0v5a4 4 0 0 0 4 4Zm7-4a1 1 0 1 0-2 0 5 5 0 0 1-10 0 1 1 0 1 0-2 0 7 7 0 0 0 6 6.92V20H8a1 1 0 1 0 0 2h8a1 1 0 1 0 0-2h-3v-2.08A7 7 0 0 0 19 11Z"/></svg>
+      НАЧАТЬ
+    </button>
+    <button id="stop" class="btn" type="button" disabled>
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>
+      ЗАВЕРШИТЬ
+    </button>
+  </div>
+  <footer>
+    <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
+    <span>версия 1</span>
+  </footer>
+</main>
+
+<script type="module">
+const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
+const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
+const IDLE_WARN_S = 15;     // за столько секунд начинает предупреждать
+
+const $ = (id) => document.getElementById(id);
+const ui = { status: $('status'), hint: $('hint'), timer: $('timer'), phrases: $('phrases'), heard: $('heard'), said: $('said'), start: $('start'), stop: $('stop') };
+
+let state = 'idle';          // idle | connecting | active | ending
+let conv = null;
+let mode = 'listening';      // listening | speaking
+let cancelled = false;
+let endReason = null;        // user | idle | hidden
+let lastError = '';
+let startedAt = 0, lastActivity = 0, ticker = null, wakeLock = null;
+let sdkPromise = null;
+
+function loadSdk(retry) {
+  if (!sdkPromise || retry) {
+    const url = retry ? SDK_URL + '?r=' + Date.now() : SDK_URL;
+    sdkPromise = import(url).catch((e) => { sdkPromise = null; throw e; });
+  }
+  return sdkPromise;
+}
+loadSdk().catch(() => {});   // заранее, чтобы «Начать» срабатывала сразу
+
+function show(view, status, hint) {
+  document.body.dataset.view = view;
+  ui.status.textContent = status;
+  if (hint !== undefined) ui.hint.textContent = hint;
+  const busy = state !== 'idle';
+  ui.start.disabled = busy;
+  ui.stop.disabled = !(state === 'connecting' || state === 'active');
+}
+
+function showLive() {
+  if (state !== 'active') return;
+  if (mode === 'speaking') show('speaking', 'Перевожу', 'Подождите, пока договорю');
+  else show('listening', 'Слушаю', 'Говорите');
+}
+
+const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const touch = () => { lastActivity = Date.now(); };
+
+function tick() {
+  if (state !== 'active') return;
+  const now = Date.now();
+  ui.timer.textContent = fmt(now - startedAt);
+  if (mode === 'speaking') { touch(); return; }
+  const idle = (now - lastActivity) / 1000;
+  if (idle >= IDLE_LIMIT_S) { stop('idle'); return; }
+  const left = Math.ceil(IDLE_LIMIT_S - idle);
+  ui.hint.textContent = left <= IDLE_WARN_S ? 'Тишина. Сам завершу через ' + left + ' с' : 'Говорите';
+}
+
+function onMessage(m) {
+  if (!m || !m.message) return;
+  touch();
+  const text = String(m.message).replace(/\[[^\]\n]{1,30}\]\s*/g, '').trim();
+  if (!text) return;
+  if (m.role === 'user' || m.source === 'user') { ui.heard.textContent = text; ui.said.textContent = ''; }
+  else ui.said.textContent = text;
+  ui.phrases.hidden = false;
+}
+
+async function lockScreen() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+function unlockScreen() { try { wakeLock?.release(); } catch {} wakeLock = null; }
+
+function cleanup() {
+  clearInterval(ticker); ticker = null;
+  unlockScreen();
+  conv = null;
+  mode = 'listening';
+}
+
+const END_HINTS = {
+  user: 'Нажмите «Начать», чтобы говорить снова',
+  idle: 'Завершил сам: 2 минуты тишины. Нажмите «Начать»',
+  hidden: 'Завершил сам: страница была свёрнута. Нажмите «Начать»',
+  server: 'Время разговора вышло. Нажмите «Начать», чтобы продолжить',
+};
+
+const OUT_OF_CREDITS = /quota|credit|insufficient|billing|payment|exceed/i;
+function showNoCredits() { show('error', 'Минуты закончились', 'Нажмите «Пополнить минуты» внизу экрана'); }
+
+function finish(reason) {
+  if (state === 'idle') return;
+  cleanup();
+  state = 'idle';
+  if (reason === 'error' && OUT_OF_CREDITS.test(lastError)) showNoCredits();
+  else if (reason === 'error') show('error', 'Связь прервалась', 'Проверьте интернет и нажмите «Начать»');
+  else show('idle', 'Разговор завершён', END_HINTS[reason] || END_HINTS.user);
+}
+
+function fail(e) {
+  cleanup();
+  state = 'idle';
+  const name = (e && e.name) || '';
+  const text = String((e && e.message) || e || '');
+  if (OUT_OF_CREDITS.test(text + ' ' + lastError)) showNoCredits();
+  else if (name === 'NotAllowedError' || name === 'SecurityError' || /permission|denied|not allowed/i.test(text))
+    show('error', 'Нет микрофона', 'Разрешите доступ к микрофону и нажмите «Начать»');
+  else if (name === 'NotFoundError' || name === 'NotReadableError')
+    show('error', 'Нет микрофона', 'Микрофон занят или не найден. Нажмите «Начать» ещё раз');
+  else
+    show('error', 'Не соединилось', 'Проверьте интернет и нажмите «Начать»');
+  console.warn('[perevodchik] start failed:', name, text, lastError);
+}
+
+async function start() {
+  if (state !== 'idle') return;
+  state = 'connecting'; cancelled = false; endReason = null; lastError = '';
+  ui.timer.textContent = '';
+  ui.heard.textContent = ''; ui.said.textContent = ''; ui.phrases.hidden = true;
+  show('connecting', 'Соединяю…', 'Пара секунд');
+  try {
+    let sdk;
+    try { sdk = await loadSdk(); } catch { sdk = await loadSdk(true); }
+    if (cancelled) { finish('user'); return; }
+    const session = await sdk.Conversation.startSession({
+      agentId: AGENT_ID,
+      connectionType: 'webrtc',
+      onModeChange: (e) => { mode = (e && e.mode) || 'listening'; touch(); showLive(); },
+      onMessage,
+      onError: (msg) => { lastError = String(msg || ''); console.warn('[perevodchik] error:', lastError); },
+      onDisconnect: (details) => {
+        if (state === 'connecting') return;           // обработает catch ниже
+        const r = details && details.reason;
+        finish(endReason || (r === 'error' ? 'error' : r === 'user' ? 'user' : 'server'));
+      },
+    });
+    conv = session;
+    if (cancelled) { try { await session.endSession(); } catch {} finish('user'); return; }
+    state = 'active';
+    startedAt = Date.now(); touch();
+    try { session.setVolume && session.setVolume({ volume: 1 }); } catch {}
+    lockScreen();
+    ticker = setInterval(tick, 500);
+    showLive(); tick();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+async function stop(reason = 'user') {
+  if (state === 'connecting') { cancelled = true; endReason = reason; show('connecting', 'Завершаю…', ''); return; }
+  if (state !== 'active') return;
+  state = 'ending'; endReason = reason;
+  show('connecting', 'Завершаю…', '');
+  const session = conv;
+  try { await Promise.race([session && session.endSession(), new Promise((r) => setTimeout(r, 2500))]); } catch {}
+  finish(reason);
+}
+
+ui.start.addEventListener('click', start);
+ui.stop.addEventListener('click', () => stop('user'));
+
+// Забытый разговор: свернули страницу или заблокировали телефон — завершаем сразу.
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop('hidden'); });
+window.addEventListener('pagehide', () => { try { conv && conv.endSession(); } catch {} });
+</script>
+</body>
+</html>
