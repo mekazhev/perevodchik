@@ -96,6 +96,7 @@
   #left.out { color: var(--red); }
   .foot { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #4A5568; }
   .foot a { color: var(--muted); font-size: 15px; padding: 8px 0 2px; text-underline-offset: 3px; }
+  #voice { appearance: none; border: 0; background: none; font: inherit; font-size: 13px; color: #6B7688; padding: 8px 0 2px; }
 
   @media (max-height: 620px) {
     header h1 { font-size: 24px; } #status { font-size: 28px; } .btn { height: 78px; font-size: 23px; } #said { font-size: 21px; }
@@ -136,7 +137,8 @@
     <div id="left"></div>
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
-      <span>версия 2</span>
+      <button id="voice" type="button"></button>
+      <span>версия 3</span>
     </div>
   </footer>
 </main>
@@ -148,7 +150,7 @@ const IDLE_LIMIT_S = 120;   // сам завершает разговор пос
 const IDLE_WARN_S = 15;     // за столько секунд начинает предупреждать
 
 const $ = (id) => document.getElementById(id);
-const ui = { status: $('status'), hint: $('hint'), timer: $('timer'), phrases: $('phrases'), heard: $('heard'), said: $('said'), start: $('start'), stop: $('stop'), left: $('left') };
+const ui = { status: $('status'), hint: $('hint'), timer: $('timer'), phrases: $('phrases'), heard: $('heard'), said: $('said'), start: $('start'), stop: $('stop'), left: $('left'), voice: $('voice') };
 
 let state = 'idle';          // idle | connecting | active | ending
 let conv = null;
@@ -202,6 +204,124 @@ function loadSdk(retry) {
 }
 loadSdk().catch(() => {});   // заранее, чтобы «Начать» срабатывала сразу
 
+// ── Смех и крик (проба) ─────────────────────────────────────────────────
+// Страница слушает тот же микрофон и по звуку определяет смех и крик.
+// Переводчику уходит короткая пометка VOICE, по ней он выбирает подачу фразы.
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.2.3';
+const YAMNET = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
+const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle', 'Baby laughter'];
+const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouting'];
+const TH_LAUGH = 0.1, TH_SHOUT = 0.15;
+const VOICE_KEY = 'perevodchik.voice';
+let voiceOn = true;
+try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
+let clfPromise = null, actx = null, tap = null;
+const mics = [];
+const utt = { la: 0, sh: 0, dbs: [], tilts: [], n: 0, ms: 0, flag: '', flagAt: 0 };
+let pendingStats = '';
+
+function showVoice() { ui.voice.textContent = 'Смех и крик: ' + (voiceOn ? 'вкл' : 'выкл'); }
+showVoice();
+ui.voice.addEventListener('click', () => {
+  voiceOn = !voiceOn;
+  try { localStorage.setItem(VOICE_KEY, voiceOn ? '1' : '0'); } catch {}
+  showVoice();
+});
+
+function loadClassifier() {
+  if (!clfPromise) clfPromise = (async () => {
+    const mp = await import(MP + '/audio_bundle.mjs');
+    const files = await mp.FilesetResolver.forAudioTasks(MP + '/wasm');
+    return mp.AudioClassifier.createFromOptions(files, {
+      baseOptions: { modelAssetPath: YAMNET }, maxResults: -1, categoryAllowlist: ['Speech', ...LAUGH, ...SHOUT],
+    });
+  })().catch((e) => { clfPromise = null; throw e; });
+  return clfPromise;
+}
+
+function resetUtt() { utt.la = 0; utt.sh = 0; utt.dbs = []; utt.tilts = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0; }
+
+function uttStats() {
+  const d = utt.dbs.slice().sort((a, b) => a - b);
+  const p90 = d.length ? d[Math.min(d.length - 1, Math.floor(d.length * 0.9))] : -99;
+  const tilt = utt.tilts.length ? utt.tilts.reduce((a, b) => a + b, 0) / utt.tilts.length : 0;
+  return 'f=' + (utt.flag ? utt.flag[0].toUpperCase() : '-') + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
+    ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms);
+}
+
+function voiceNote(text) { try { conv && conv.sendContextualUpdate('VOICE: ' + text); } catch {} }
+
+function startTap() {
+  if (!voiceOn || !actx || tap) return;
+  try {
+    const track = mics.map((s) => s.getAudioTracks()[0]).filter((t) => t && t.readyState === 'live').pop();
+    if (!track) return;
+    const copy = track.clone();
+    const src = actx.createMediaStreamSource(new MediaStream([copy]));
+    const rate = actx.sampleRate, ring = new Float32Array(Math.round(rate));
+    const an = actx.createAnalyser(); an.fftSize = 1024;
+    const spec = new Float32Array(an.frequencyBinCount);
+    const proc = actx.createScriptProcessor(4096, 1, 1), mute = actx.createGain();
+    mute.gain.value = 0;
+    let w = 0, filled = 0, db = -100, floor = -60, lastVoice = 0, busy = false;
+    proc.onaudioprocess = (e) => {
+      const x = e.inputBuffer.getChannelData(0);
+      let s = 0;
+      for (let i = 0; i < x.length; i++) { const v = x[i]; s += v * v; ring[w] = v; w = (w + 1) % ring.length; }
+      filled = Math.min(ring.length, filled + x.length);
+      db = 10 * Math.log10(s / x.length + 1e-10);
+      floor = db < floor ? db : Math.min(-30, floor + 0.02);
+      if (db > floor + 12 && db > -55) {
+        lastVoice = Date.now();
+        if (state === 'active' && mode !== 'speaking' && utt.dbs.length < 600) utt.dbs.push(db);
+      }
+    };
+    src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(actx.destination);
+    const band = (lo, hi) => {
+      const a = Math.round(lo / (rate / 2) * spec.length), b = Math.round(hi / (rate / 2) * spec.length);
+      let s = 0; for (let i = a; i < b; i++) s += Math.max(-120, spec[i]);
+      return s / Math.max(1, b - a);
+    };
+    const timer = setInterval(async () => {
+      if (state !== 'active' || busy) return;
+      const now = Date.now(), talking = now - lastVoice < 500;
+      if (utt.flag && !talking && now - utt.flagAt > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }
+      if (mode === 'speaking' || !talking || filled < ring.length) return;
+      busy = true;
+      try {
+        an.getFloatFrequencyData(spec); utt.tilts.push(band(2000, 4000) - band(150, 800));
+        const buf = new Float32Array(ring.length);
+        buf.set(ring.subarray(w)); buf.set(ring.subarray(0, w), ring.length - w);
+        const clf = await loadClassifier();
+        const t0 = performance.now();
+        for (const r of clf.classify(buf, rate)) {
+          const m = {};
+          for (const c of r.classifications[0].categories) m[c.categoryName] = c.score;
+          utt.la = Math.max(utt.la, ...LAUGH.map((k) => m[k] || 0));
+          utt.sh = Math.max(utt.sh, ...SHOUT.map((k) => m[k] || 0));
+        }
+        utt.n += 1; utt.ms = Math.max(utt.ms, performance.now() - t0);
+        if (!utt.flag && Date.now() - lastVoice < 500) {
+          const f = utt.la >= TH_LAUGH ? 'laughing' : utt.sh >= TH_SHOUT ? 'loud' : '';
+          if (f) { utt.flag = f; utt.flagAt = Date.now(); voiceNote(f); }
+        }
+      } catch (e) { console.warn('[perevodchik] voice watch:', String(e)); }
+      busy = false;
+    }, 450);
+    tap = {
+      floor: () => floor,
+      stop: () => { clearInterval(timer); try { proc.onaudioprocess = null; src.disconnect(); proc.disconnect(); mute.disconnect(); copy.stop(); } catch {} },
+    };
+    loadClassifier().catch(() => {});
+  } catch (e) { console.warn('[perevodchik] voice tap failed:', String(e)); }
+}
+
+function stopTap() {
+  if (tap) { tap.stop(); tap = null; }
+  mics.length = 0; pendingStats = ''; resetUtt();
+  try { actx && actx.suspend(); } catch {}
+}
+
 function show(view, status, hint) {
   document.body.dataset.view = view;
   ui.status.textContent = status;
@@ -240,8 +360,14 @@ function onMessage(m) {
   touch(); lastSound = Date.now();
   const text = String(m.message).replace(/\[[^\]\n]{1,30}\]\s*/g, '').trim();
   if (!text) return;
-  if (m.role === 'user' || m.source === 'user') { ui.heard.textContent = text; ui.said.textContent = ''; }
-  else { ui.said.textContent = text; spent += PER_REPLY; }
+  if (m.role === 'user' || m.source === 'user') {
+    ui.heard.textContent = text; ui.said.textContent = '';
+    if (tap) { pendingStats = uttStats(); resetUtt(); }
+  }
+  else {
+    ui.said.textContent = text; spent += PER_REPLY;
+    if (pendingStats) { voiceNote('normal | ' + pendingStats); pendingStats = ''; }
+  }
   ui.phrases.hidden = false;
 }
 
@@ -251,6 +377,7 @@ function unlockScreen() { try { wakeLock?.release(); } catch {} wakeLock = null;
 function cleanup() {
   clearInterval(ticker); ticker = null;
   saveSpent(); showLeft();
+  stopTap();
   unlockScreen();
   conv = null;
   mode = 'listening';
@@ -296,6 +423,9 @@ async function start() {
   ui.timer.textContent = '';
   ui.heard.textContent = ''; ui.said.textContent = ''; ui.phrases.hidden = true;
   show('connecting', 'Соединяю…', 'Пара секунд');
+  if (voiceOn) { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {} }
+  const md = navigator.mediaDevices, realGum = md && md.getUserMedia;
+  if (realGum) md.getUserMedia = function (c) { return realGum.call(md, c).then((s) => { try { if (s.getAudioTracks().length) mics.push(s); } catch {} return s; }); };
   try {
     let sdk;
     try { sdk = await loadSdk(); } catch { sdk = await loadSdk(true); }
@@ -318,10 +448,13 @@ async function start() {
     startedAt = Date.now(); touch(); lastTick = lastSound = lastSave = startedAt;
     try { session.setVolume && session.setVolume({ volume: 1 }); } catch {}
     lockScreen();
+    startTap();
     ticker = setInterval(tick, 500);
     showLive(); tick();
   } catch (e) {
     fail(e);
+  } finally {
+    if (realGum) md.getUserMedia = realGum;
   }
 }
 
