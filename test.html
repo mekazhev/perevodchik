@@ -258,9 +258,9 @@ function uttStats() {
   const p90 = d.length ? d[Math.min(d.length - 1, Math.floor(d.length * 0.9))] : -99;
   const tilt = utt.tilts.length ? utt.tilts.reduce((a, b) => a + b, 0) / utt.tilts.length : 0;
   const top = Object.entries(utt.peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
-    .map(([k, v]) => k.replace(/[^A-Za-z]/g, '').slice(0, 10) + v.toFixed(2).slice(1)).join(',');
+    .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
   const avg = (x) => (utt.n ? x / utt.n : 0).toFixed(2);
-  return 'f=' + (utt.flag ? utt.flag[0].toUpperCase() : '-') + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
+  return 'f=' + (utt.flag === 'laughing' ? 1 : utt.flag ? 2 : 0) + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
     ' lm=' + avg(utt.las) + ' sm=' + avg(utt.shs) + ' sp=' + utt.sp.toFixed(2) +
     ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) +
     ' t=' + (utt.dbs.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms) + ' top=' + (top || '-');
@@ -345,7 +345,7 @@ function startTap() {
             const k = c.categoryName, v = c.score;
             if (k === 'Speech') { if (v > utt.sp) utt.sp = v; continue; }
             if (LAUGH.includes(k)) { if (v > la) la = v; } else if (SHOUT.includes(k)) { if (v > sh) sh = v; }
-            if (v >= 0.03 && v > (utt.peak[k] || 0)) utt.peak[k] = v;
+            if (v >= 0.03 && v > (utt.peak[c.index] || 0)) utt.peak[c.index] = v;
           }
         }
         utt.la = Math.max(utt.la, la); utt.sh = Math.max(utt.sh, sh); utt.las += la; utt.shs += sh;
