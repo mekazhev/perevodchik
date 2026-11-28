@@ -222,7 +222,7 @@ try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
 let clfPromise = null, clfState = 'none', actx = null, tap = null, tapInfo = '', tapTimer = null, unhook = null;
 const mics = [], sent = [];
 const utt = { la: 0, sh: 0, las: 0, shs: 0, sp: 0, peak: {}, dbs: [], tilts: [], n: 0, ms: 0, flag: '', flagAt: 0 };
-let pendingStats = '';
+let pendingStats = '', quietUntil = 0;
 
 function showVoice() { ui.voice.textContent = 'Смех и крик: ' + (voiceOn ? 'вкл' : 'выкл'); }
 showVoice();
@@ -330,8 +330,8 @@ function startTap() {
       if (state !== 'active' || busy) return;
       if (blocks === seen) { stuck += 1; if (stuck % 4 === 0) { try { actx.resume(); } catch {} } } else { seen = blocks; stuck = 0; }
       const now = Date.now(), talking = now - lastVoice < 500;
-      if (utt.flag && !talking && now - utt.flagAt > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }
-      if (mode === 'speaking' || !talking || filled < ring.length) return;
+      if (utt.flag && now - lastVoice > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }   // пометка была, а фразы так и не прозвучало
+      if (mode === 'speaking' || now < quietUntil || !talking || filled < ring.length) return;
       busy = true;
       try {
         an.getFloatFrequencyData(spec); utt.tilts.push(band(2000, 4000) - band(150, 800));
@@ -344,6 +344,7 @@ function startTap() {
           for (const c of r.classifications[0].categories) {
             const k = c.categoryName, v = c.score;
             if (k === 'Speech') { if (v > utt.sp) utt.sp = v; continue; }
+            if (k === 'Silence') continue;
             if (LAUGH.includes(k)) { if (v > la) la = v; } else if (SHOUT.includes(k)) { if (v > sh) sh = v; }
             if (v >= 0.03 && v > (utt.peak[c.index] || 0)) utt.peak[c.index] = v;
           }
@@ -392,7 +393,7 @@ function stopTap() {
   clearTimeout(tapTimer); tapTimer = null;
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
-  mics.length = 0; sent.length = 0; pendingStats = ''; resetUtt();
+  mics.length = 0; sent.length = 0; pendingStats = ''; quietUntil = 0; resetUtt();
   try { actx && actx.suspend(); } catch {}
 }
 
@@ -442,7 +443,7 @@ function onMessage(m) {
         b.className = 'mark'; b.textContent = utt.flag === 'laughing' ? 'смех' : 'громко';
         ui.heard.prepend(b);
       }
-      pendingStats = uttStats(); resetUtt();
+      pendingStats = uttStats(); resetUtt(); quietUntil = Date.now() + 3000;
     }
   }
   else {
@@ -514,7 +515,11 @@ async function start() {
       agentId: AGENT_ID,
       connectionType: 'webrtc',
       userId: 'page-v' + VERSION,
-      onModeChange: (e) => { mode = (e && e.mode) || 'listening'; touch(); showLive(); },
+      onModeChange: (e) => {
+        const was = mode;
+        mode = (e && e.mode) || 'listening'; touch(); showLive();
+        if (was === 'speaking' && mode !== 'speaking') { resetUtt(); quietUntil = 0; }   // перевод договорён, слушаем новую фразу с чистого листа
+      },
       onMessage,
       onError: (msg) => { lastError = String(msg || ''); console.warn('[perevodchik] error:', lastError); },
       onDisconnect: (details) => {
