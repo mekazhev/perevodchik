@@ -74,6 +74,7 @@
   #said { margin: 0; font-size: 25px; line-height: 1.25; font-weight: 600; -webkit-user-select: text; user-select: text; }
   #heard, #said { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
   #heard { -webkit-line-clamp: 3; }
+  .mark { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 8px; background: var(--amber); color: #1A1204; font-size: 13px; font-weight: 700; vertical-align: 1px; }
   #said { -webkit-line-clamp: 5; }
 
   .buttons { display: grid; gap: 14px; }
@@ -138,12 +139,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 3</span>
+      <span>версия 4</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
+const VERSION = 4;
 const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
@@ -207,6 +209,8 @@ loadSdk().catch(() => {});   // заранее, чтобы «Начать» ср
 // ── Смех и крик (проба) ─────────────────────────────────────────────────
 // Страница слушает тот же микрофон и по звуку определяет смех и крик.
 // Переводчику уходит короткая пометка VOICE, по ней он выбирает подачу фразы.
+// Пометки «VOICE: info» и «VOICE: normal» служебные: по ним видно в истории
+// разговоров, что услышал телефон, и можно подстроить чувствительность.
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.2.3';
 const YAMNET = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle', 'Baby laughter'];
@@ -215,10 +219,10 @@ const TH_LAUGH = 0.1, TH_SHOUT = 0.15;
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
 try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
-let clfPromise = null, actx = null, tap = null;
-const mics = [];
-const utt = { la: 0, sh: 0, dbs: [], tilts: [], n: 0, ms: 0, flag: '', flagAt: 0 };
-let pendingStats = '';
+let clfPromise = null, clfState = 'none', actx = null, tap = null, tapInfo = '', tapTimer = null, unhook = null;
+const mics = [], sent = [];
+const utt = { la: 0, sh: 0, las: 0, shs: 0, sp: 0, peak: {}, dbs: [], tilts: [], n: 0, ms: 0, flag: '', flagAt: 0 };
+let pendingStats = '', quietUntil = 0;
 
 function showVoice() { ui.voice.textContent = 'Смех и крик: ' + (voiceOn ? 'вкл' : 'выкл'); }
 showVoice();
@@ -229,46 +233,86 @@ ui.voice.addEventListener('click', () => {
 });
 
 function loadClassifier() {
-  if (!clfPromise) clfPromise = (async () => {
-    const mp = await import(MP + '/audio_bundle.mjs');
-    const files = await mp.FilesetResolver.forAudioTasks(MP + '/wasm');
-    return mp.AudioClassifier.createFromOptions(files, {
-      baseOptions: { modelAssetPath: YAMNET }, maxResults: -1, categoryAllowlist: ['Speech', ...LAUGH, ...SHOUT],
-    });
-  })().catch((e) => { clfPromise = null; throw e; });
+  if (!clfPromise) {
+    const t0 = performance.now();
+    clfState = 'loading';
+    clfPromise = (async () => {
+      const mp = await import(MP + '/audio_bundle.mjs');
+      const files = await mp.FilesetResolver.forAudioTasks(MP + '/wasm');
+      const clf = await mp.AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: YAMNET }, maxResults: -1 });
+      clfState = 'ok' + Math.round(performance.now() - t0);
+      return clf;
+    })().catch((e) => { clfPromise = null; clfState = 'err:' + String(e).slice(0, 60); throw e; });
+  }
   return clfPromise;
 }
+setTimeout(() => { if (voiceOn) loadClassifier().catch(() => {}); }, 1500);   // заранее, чтобы первая фраза не ждала
 
-function resetUtt() { utt.la = 0; utt.sh = 0; utt.dbs = []; utt.tilts = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0; }
+function resetUtt() {
+  utt.la = 0; utt.sh = 0; utt.las = 0; utt.shs = 0; utt.sp = 0; utt.peak = {};
+  utt.dbs = []; utt.tilts = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0;
+}
 
 function uttStats() {
   const d = utt.dbs.slice().sort((a, b) => a - b);
   const p90 = d.length ? d[Math.min(d.length - 1, Math.floor(d.length * 0.9))] : -99;
   const tilt = utt.tilts.length ? utt.tilts.reduce((a, b) => a + b, 0) / utt.tilts.length : 0;
-  return 'f=' + (utt.flag ? utt.flag[0].toUpperCase() : '-') + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
-    ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms);
+  const top = Object.entries(utt.peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
+    .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
+  const avg = (x) => (utt.n ? x / utt.n : 0).toFixed(2);
+  return 'f=' + (utt.flag === 'laughing' ? 1 : utt.flag ? 2 : 0) + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
+    ' lm=' + avg(utt.las) + ' sm=' + avg(utt.shs) + ' sp=' + utt.sp.toFixed(2) +
+    ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) +
+    ' t=' + (utt.dbs.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms) + ' top=' + (top || '-');
 }
 
 function voiceNote(text) { try { conv && conv.sendContextualUpdate('VOICE: ' + text); } catch {} }
 
+// Микрофон открывает сама библиотека разговора. Чтобы слушать тот же звук,
+// на время соединения запоминаем, какой поток она получила и что отправила в сеть.
+function hookMic() {
+  if (unhook) return;
+  const md = navigator.mediaDevices, gum = md && md.getUserMedia;
+  const own = !!md && Object.prototype.hasOwnProperty.call(md, 'getUserMedia');
+  const P = window.RTCPeerConnection && window.RTCPeerConnection.prototype;
+  const addTr = P && P.addTransceiver, addTk = P && P.addTrack;
+  const keep = (t) => { try { if (t && t.kind === 'audio' && !sent.includes(t)) sent.push(t); } catch {} };
+  if (gum) md.getUserMedia = function (c) { return gum.call(md, c).then((s) => { try { if (s.getAudioTracks().length) mics.push(s); } catch {} return s; }); };
+  if (addTr) P.addTransceiver = function (t) { keep(t); return addTr.apply(this, arguments); };
+  if (addTk) P.addTrack = function (t) { keep(t); return addTk.apply(this, arguments); };
+  unhook = () => {
+    unhook = null;
+    try { if (gum) { if (own) md.getUserMedia = gum; else delete md.getUserMedia; } } catch {}
+    try { if (addTr) P.addTransceiver = addTr; if (addTk) P.addTrack = addTk; } catch {}
+  };
+}
+
+function findMic() {
+  const live = (t) => t && t.readyState === 'live';
+  const a = mics.map((s) => s.getAudioTracks()[0]).filter(live).pop(), b = sent.filter(live).pop();
+  return { track: a || b || null, from: a ? 'gum' : b ? 'pc' : 'none' + mics.length + sent.length };
+}
+
 function startTap() {
-  if (!voiceOn || !actx || tap) return;
+  if (tap) return;
+  if (!voiceOn) { tapInfo = 'off'; return; }
+  if (!actx) { tapInfo = 'noctx'; return; }
+  const mic = findMic();
+  if (!mic.track) { tapInfo = mic.from; return; }
   try {
-    const track = mics.map((s) => s.getAudioTracks()[0]).filter((t) => t && t.readyState === 'live').pop();
-    if (!track) return;
-    const copy = track.clone();
-    const src = actx.createMediaStreamSource(new MediaStream([copy]));
+    try { actx.resume(); } catch {}
+    const src = actx.createMediaStreamSource(new MediaStream([mic.track]));
     const rate = actx.sampleRate, ring = new Float32Array(Math.round(rate));
     const an = actx.createAnalyser(); an.fftSize = 1024;
     const spec = new Float32Array(an.frequencyBinCount);
     const proc = actx.createScriptProcessor(4096, 1, 1), mute = actx.createGain();
     mute.gain.value = 0;
-    let w = 0, filled = 0, db = -100, floor = -60, lastVoice = 0, busy = false;
+    let w = 0, filled = 0, db = -100, floor = -60, lastVoice = 0, busy = false, blocks = 0, seen = 0, stuck = 0;
     proc.onaudioprocess = (e) => {
       const x = e.inputBuffer.getChannelData(0);
       let s = 0;
       for (let i = 0; i < x.length; i++) { const v = x[i]; s += v * v; ring[w] = v; w = (w + 1) % ring.length; }
-      filled = Math.min(ring.length, filled + x.length);
+      filled = Math.min(ring.length, filled + x.length); blocks += 1;
       db = 10 * Math.log10(s / x.length + 1e-10);
       floor = db < floor ? db : Math.min(-30, floor + 0.02);
       if (db > floor + 12 && db > -55) {
@@ -284,9 +328,10 @@ function startTap() {
     };
     const timer = setInterval(async () => {
       if (state !== 'active' || busy) return;
+      if (blocks === seen) { stuck += 1; if (stuck % 4 === 0) { try { actx.resume(); } catch {} } } else { seen = blocks; stuck = 0; }
       const now = Date.now(), talking = now - lastVoice < 500;
-      if (utt.flag && !talking && now - utt.flagAt > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }
-      if (mode === 'speaking' || !talking || filled < ring.length) return;
+      if (utt.flag && now - lastVoice > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }   // пометка была, а фразы так и не прозвучало
+      if (mode === 'speaking' || now < quietUntil || !talking || filled < ring.length) return;
       busy = true;
       try {
         an.getFloatFrequencyData(spec); utt.tilts.push(band(2000, 4000) - band(150, 800));
@@ -294,12 +339,17 @@ function startTap() {
         buf.set(ring.subarray(w)); buf.set(ring.subarray(0, w), ring.length - w);
         const clf = await loadClassifier();
         const t0 = performance.now();
+        let la = 0, sh = 0;
         for (const r of clf.classify(buf, rate)) {
-          const m = {};
-          for (const c of r.classifications[0].categories) m[c.categoryName] = c.score;
-          utt.la = Math.max(utt.la, ...LAUGH.map((k) => m[k] || 0));
-          utt.sh = Math.max(utt.sh, ...SHOUT.map((k) => m[k] || 0));
+          for (const c of r.classifications[0].categories) {
+            const k = c.categoryName, v = c.score;
+            if (k === 'Speech') { if (v > utt.sp) utt.sp = v; continue; }
+            if (k === 'Silence') continue;
+            if (LAUGH.includes(k)) { if (v > la) la = v; } else if (SHOUT.includes(k)) { if (v > sh) sh = v; }
+            if (v >= 0.03 && v > (utt.peak[c.index] || 0)) utt.peak[c.index] = v;
+          }
         }
+        utt.la = Math.max(utt.la, la); utt.sh = Math.max(utt.sh, sh); utt.las += la; utt.shs += sh;
         utt.n += 1; utt.ms = Math.max(utt.ms, performance.now() - t0);
         if (!utt.flag && Date.now() - lastVoice < 500) {
           const f = utt.la >= TH_LAUGH ? 'laughing' : utt.sh >= TH_SHOUT ? 'loud' : '';
@@ -309,16 +359,41 @@ function startTap() {
       busy = false;
     }, 450);
     tap = {
-      floor: () => floor,
-      stop: () => { clearInterval(timer); try { proc.onaudioprocess = null; src.disconnect(); proc.disconnect(); mute.disconnect(); copy.stop(); } catch {} },
+      floor: () => floor, db: () => db, blocks: () => blocks, block: () => 4096 / rate,
+      stop: () => { clearInterval(timer); try { proc.onaudioprocess = null; src.disconnect(); proc.disconnect(); mute.disconnect(); } catch {} },
     };
+    tapInfo = 'ok-' + mic.from;
     loadClassifier().catch(() => {});
-  } catch (e) { console.warn('[perevodchik] voice tap failed:', String(e)); }
+  } catch (e) { tapInfo = 'err:' + String(e).slice(0, 60); console.warn('[perevodchik] voice tap failed:', String(e)); }
+}
+
+// Подключаемся к микрофону сразу, а если он ещё не готов, пробуем ещё несколько раз.
+// В историю разговора уходит служебная строка: версия страницы и удалось ли подключиться.
+function startTapSoon() {
+  let n = 0;
+  const where = (/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'desktop') +
+    (navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches) ? '-app' : '-web');
+  const attempt = () => {
+    tapTimer = null;
+    if (state !== 'active') return;
+    n += 1; startTap();
+    if (!tap && voiceOn && actx && n < 8) { tapTimer = setTimeout(attempt, 600); return; }
+    if (unhook) unhook();
+    voiceNote('info v' + VERSION + ' tap=' + tapInfo + ' try=' + n + ' ctx=' + (actx ? actx.state + '@' + actx.sampleRate : 'none') + ' ' + where);
+    tapTimer = setTimeout(() => {
+      tapTimer = null;
+      if (state === 'active') voiceNote('info blocks=' + (tap ? tap.blocks() : 0) + ' db=' + (tap ? Math.round(tap.db()) : -99) +
+        ' fl=' + (tap ? Math.round(tap.floor()) : -99) + ' ctx=' + (actx ? actx.state : 'none') + ' clf=' + clfState);
+    }, 4000);
+  };
+  attempt();
 }
 
 function stopTap() {
+  clearTimeout(tapTimer); tapTimer = null;
+  if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
-  mics.length = 0; pendingStats = ''; resetUtt();
+  mics.length = 0; sent.length = 0; pendingStats = ''; quietUntil = 0; resetUtt();
   try { actx && actx.suspend(); } catch {}
 }
 
@@ -362,7 +437,14 @@ function onMessage(m) {
   if (!text) return;
   if (m.role === 'user' || m.source === 'user') {
     ui.heard.textContent = text; ui.said.textContent = '';
-    if (tap) { pendingStats = uttStats(); resetUtt(); }
+    if (tap) {
+      if (utt.flag) {
+        const b = document.createElement('b');
+        b.className = 'mark'; b.textContent = utt.flag === 'laughing' ? 'смех' : 'громко';
+        ui.heard.prepend(b);
+      }
+      pendingStats = uttStats(); resetUtt(); quietUntil = Date.now() + 3000;
+    }
   }
   else {
     ui.said.textContent = text; spent += PER_REPLY;
@@ -424,8 +506,7 @@ async function start() {
   ui.heard.textContent = ''; ui.said.textContent = ''; ui.phrases.hidden = true;
   show('connecting', 'Соединяю…', 'Пара секунд');
   if (voiceOn) { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {} }
-  const md = navigator.mediaDevices, realGum = md && md.getUserMedia;
-  if (realGum) md.getUserMedia = function (c) { return realGum.call(md, c).then((s) => { try { if (s.getAudioTracks().length) mics.push(s); } catch {} return s; }); };
+  if (voiceOn) hookMic();
   try {
     let sdk;
     try { sdk = await loadSdk(); } catch { sdk = await loadSdk(true); }
@@ -433,7 +514,12 @@ async function start() {
     const session = await sdk.Conversation.startSession({
       agentId: AGENT_ID,
       connectionType: 'webrtc',
-      onModeChange: (e) => { mode = (e && e.mode) || 'listening'; touch(); showLive(); },
+      userId: 'page-v' + VERSION,
+      onModeChange: (e) => {
+        const was = mode;
+        mode = (e && e.mode) || 'listening'; touch(); showLive();
+        if (was === 'speaking' && mode !== 'speaking') { resetUtt(); quietUntil = 0; }   // перевод договорён, слушаем новую фразу с чистого листа
+      },
       onMessage,
       onError: (msg) => { lastError = String(msg || ''); console.warn('[perevodchik] error:', lastError); },
       onDisconnect: (details) => {
@@ -448,13 +534,11 @@ async function start() {
     startedAt = Date.now(); touch(); lastTick = lastSound = lastSave = startedAt;
     try { session.setVolume && session.setVolume({ volume: 1 }); } catch {}
     lockScreen();
-    startTap();
+    startTapSoon();
     ticker = setInterval(tick, 500);
     showLive(); tick();
   } catch (e) {
     fail(e);
-  } finally {
-    if (realGum) md.getUserMedia = realGum;
   }
 }
 
@@ -472,7 +556,29 @@ ui.start.addEventListener('click', start);
 ui.stop.addEventListener('click', () => stop('user'));
 
 // Забытый разговор: свернули страницу или заблокировали телефон — завершаем сразу.
-document.addEventListener('visibilitychange', () => { if (document.hidden) stop('hidden'); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop('hidden'); else checkUpdate(); });
+
+// Обновление. Значок на экране «Домой» держит страницу в памяти и сам её не перечитывает,
+// поэтому страница сама проверяет, не вышла ли новая версия, и перезагружается.
+const UPD_KEY = 'perevodchik.upd';
+let lastCheck = 0;
+async function checkUpdate() {
+  if (state !== 'idle' || Date.now() - lastCheck < 10000) return;
+  lastCheck = Date.now();
+  try {
+    const r = await fetch(location.pathname + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const m = /const VERSION = (\d+);/.exec(await r.text());
+    const v = m ? Number(m[1]) : 0;
+    if (!(v > VERSION) || state !== 'idle') return;
+    let tried = '';
+    try { tried = sessionStorage.getItem(UPD_KEY) || ''; } catch {}
+    if (tried === String(v) || new URLSearchParams(location.search).get('v') === String(v)) return;   // уже пробовали
+    try { sessionStorage.setItem(UPD_KEY, String(v)); } catch {}
+    location.replace(location.pathname + '?v=' + v);
+  } catch {}
+}
+checkUpdate();
 window.addEventListener('pagehide', () => { try { conv && conv.endSession(); } catch {} });
 </script>
 </body>
