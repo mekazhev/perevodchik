@@ -347,7 +347,11 @@ function judgePitch() {
   if (m < RAISED * base.f0 || q < 1.2 * base.f0) return '';
   return other && Math.abs(m / other - 1) < 0.15 ? '' : 'raised';
 }
-function raise(f) { if (f && !seg.flag) { seg.flag = f; seg.flagAt = Date.now(); voiceNote(NOTE[f]); } }
+// Смех и крик важнее высоты голоса: если сначала сработала высота (смех тоже звучит высоко), пометку заменяем.
+function raise(f) {
+  if (!f || seg.flag === f || (seg.flag && seg.flag !== 'raised') || (seg.flag === 'raised' && f === 'raised')) return;
+  seg.flag = f; seg.flagAt = seg.flagAt || Date.now(); voiceNote(NOTE[f]);
+}
 
 // Текст фразы приходит примерно через секунду после её конца. Если в эту секунду человек после паузы
 // заговорил снова, этот новый звук относится уже к следующей фразе. Возвращает границу между ними.
@@ -459,7 +463,7 @@ function startTap() {
         console.warn('[perevodchik] voice watch:', String(e));
         if (!runErr && clfState.startsWith('ok')) { runErr = String(e).slice(0, 140); voiceNote('info clf run error: ' + runErr); }
       }
-      if (!seg.flag && !quiet() && Date.now() - lastVoice < 500) {
+      if ((!seg.flag || seg.flag === 'raised') && !quiet() && Date.now() - lastVoice < 500) {
         raise(judgeSound());
       }
       busy = false;
