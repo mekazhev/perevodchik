@@ -219,6 +219,7 @@ const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle
 const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouting'];
 const TH_LAUGH = 0.06, TH_SHOUT = 0.15;   // оценки модели ступенчатые: … 0.04, 0.06, 0.08, 0.11, 0.15, 0.20 …
 const RAISED = 1.4;                       // во сколько раз голос должен стать выше обычного, чтобы считать фразу громкой
+const NOTE = { laughing: 'laughing', loud: 'loud', raised: 'raised (use it only if the next phrase is Russian; if it is Turkish, ignore this note)' };
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
 try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
@@ -231,6 +232,8 @@ let pendingStats = '';
 // Переводчик сам смеётся или кричит, когда в ответе есть метка в квадратных скобках. Такой ответ не слушаем,
 // иначе примем его голос из динамика за голос человека. Спокойный ответ слушаем: человек мог заговорить поверх.
 let agentTag = null, agentMsgAt = 0, agentMsgTag = false, muteUntil = 0;
+let phraseFlag = '';     // пометка, которая ушла с фразой, на которую сейчас придёт перевод
+let other = 0;           // обычная высота голоса собеседника (по его турецким фразам), чтобы не принять её за крик хозяина
 // Обычная высота голоса хозяина телефона (Гц). Уточняется по его спокойным русским фразам.
 const BASE_KEY = 'perevodchik.base';
 let base = { f0: 135, n: 0 };
@@ -294,17 +297,17 @@ function pitchOf(x, rate) {
   let e = 0;
   for (let i = 0; i < N; i++) { y[i] -= mean; e += y[i] * y[i]; }
   if (e < 1e-5) return 0;
-  const lo = Math.floor(sr / 420), hi = Math.min(N - 2, Math.ceil(sr / 70));
-  const r = new Float32Array(hi + 1);
+  const lo = Math.floor(sr / 450), hi = Math.min(N - 3, Math.ceil(sr / 70));
+  const r = new Float32Array(hi + 2);
   let best = 0;
-  for (let lag = lo; lag <= hi; lag++) {
+  for (let lag = lo - 1; lag <= hi + 1; lag++) {          // на шаг шире границ, чтобы пик на самой границе был настоящим пиком
     let c = 0, e1 = 0, e2 = 0;
     for (let i = 0; i + lag < N; i++) { c += y[i] * y[i + lag]; e1 += y[i] * y[i]; e2 += y[i + lag] * y[i + lag]; }
     r[lag] = c / Math.sqrt(e1 * e2 + 1e-12);
-    if (r[lag] > best) best = r[lag];
+    if (lag >= lo && lag <= hi && r[lag] > best) best = r[lag];
   }
   if (best < 0.6) return 0;
-  for (let lag = lo; lag <= hi; lag++) if (r[lag] >= 0.9 * best && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) return sr / lag;
+  for (let lag = lo; lag <= hi; lag++) if (r[lag] >= 0.93 * best && r[lag] > r[lag - 1] && r[lag] >= r[lag + 1]) return sr / lag;
   return 0;
 }
 
@@ -329,15 +332,22 @@ function statsOf(wins, blocks, flag) {
     ' f0=' + f0 + ' b=' + Math.round(base.f0) + ' t=' + (blocks.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + n + ' ms=' + Math.round(max('ms')) + ' top=' + (top || '-');
 }
 
-// Решение по фразе: смех и крик узнаёт модель звуков, а просто громкую речь выдаёт высота голоса
-// (громкость микрофон телефона выравнивает сам, по ней не понять).
-function judge() {
+// Решение по фразе. Смех и крик узнаёт модель звуков. Просто громкую речь выдаёт высота голоса:
+// громкость микрофон телефона выравнивает сам, по ней не понять. Голос собеседника выше от природы,
+// поэтому высота, похожая на его обычную, громкой не считается.
+function judgeSound() {
   const from = Date.now() - 8000, wins = seg.wins.filter((w) => w.t > from);
-  if (wins.some((w) => w.la >= TH_LAUGH)) return 'laughing';
-  if (wins.some((w) => w.sh >= TH_SHOUT)) return 'loud';
-  const f = seg.blocks.filter((b) => b.t > from).map((b) => b.f0).filter(Boolean);
-  return f.length >= 10 && median(f) >= RAISED * base.f0 ? 'raised' : '';
+  return wins.some((w) => w.la >= TH_LAUGH) ? 'laughing' : wins.some((w) => w.sh >= TH_SHOUT) ? 'loud' : '';
 }
+function judgePitch() {
+  const from = Date.now() - 8000;
+  const f = seg.blocks.filter((b) => b.t > from).map((b) => b.f0).filter(Boolean).sort((x, y) => x - y);
+  if (f.length < 7) return '';
+  const m = f[Math.floor(f.length / 2)], q = f[Math.floor(f.length / 4)];
+  if (m < RAISED * base.f0 || q < 1.2 * base.f0) return '';
+  return other && Math.abs(m / other - 1) < 0.15 ? '' : 'raised';
+}
+function raise(f) { if (f && !seg.flag) { seg.flag = f; seg.flagAt = Date.now(); voiceNote(NOTE[f]); } }
 
 // Текст фразы приходит примерно через секунду после её конца. Если в эту секунду человек после паузы
 // заговорил снова, этот новый звук относится уже к следующей фразе. Возвращает границу между ними.
@@ -401,7 +411,10 @@ function startTap() {
       floor = db < floor ? db : Math.min(-30, floor + 0.02);
       if (db > floor + 12 && db > -55) {
         lastVoice = Date.now();
-        if (state === 'active' && !quiet()) seg.blocks.push({ t: lastVoice, db, f0: pitchOf(x, rate) });
+        if (state === 'active' && !quiet()) {
+          seg.blocks.push({ t: lastVoice, db, f0: pitchOf(x, rate) });
+          if (!seg.flag) raise(judgePitch());
+        }
       }
     };
     src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(actx.destination);
@@ -447,8 +460,7 @@ function startTap() {
         if (!runErr && clfState.startsWith('ok')) { runErr = String(e).slice(0, 140); voiceNote('info clf run error: ' + runErr); }
       }
       if (!seg.flag && !quiet() && Date.now() - lastVoice < 500) {
-        const f = judge();
-        if (f) { seg.flag = f; seg.flagAt = Date.now(); voiceNote(f); }
+        raise(judgeSound());
       }
       busy = false;
     }, 450);
@@ -490,7 +502,7 @@ function stopTap() {
   clearTimeout(tapTimer); tapTimer = null;
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
-  mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; resetSeg();
+  mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; phraseFlag = ''; other = 0; resetSeg();
   try { actx && actx.suspend(); } catch {}
 }
 
@@ -545,7 +557,9 @@ function onMessage(m) {
         ui.heard.prepend(b);
       }
       pendingStats = statsOf(wins, blocks, flag) + (ru ? ' ru' : ' tr');
+      phraseFlag = flag;
       const f = blocks.map((b) => b.f0).filter(Boolean);
+      if (!ru && f.length >= 6) other = median(f);
       if (ru && !flag && f.length >= 8) {            // спокойная русская фраза уточняет обычную высоту голоса (понемногу)
         const m = Math.min(base.f0 * 1.15, Math.max(base.f0 * 0.85, median(f)));
         base = { f0: base.f0 * 0.7 + m * 0.3, n: base.n + 1 };
@@ -553,6 +567,7 @@ function onMessage(m) {
       }
       seg.wins = seg.wins.filter((w) => w.t > cutAt); seg.blocks = seg.blocks.filter((b) => b.t > cutAt);
       if (flag) { seg.flag = ''; seg.flagAt = 0; }
+      muteUntil = Math.max(muteUntil, Date.now() + 400);   // до начала перевода доли секунды: хвост этой же фразы не оцениваем
     }
   }
   else {
@@ -560,6 +575,9 @@ function onMessage(m) {
     agentMsgAt = Date.now(); agentMsgTag = /\[[^\]\n]{1,30}\]/.test(String(m.message));
     if (mode === 'speaking') agentTag = agentMsgTag;
     if (pendingStats) { voiceNote('info ' + pendingStats); pendingStats = ''; }
+    if (phraseFlag && !agentMsgTag) voiceNote('normal');    // пометка опоздала или не пригодилась: отменяем, чтобы не прилипла к следующей фразе
+    if (phraseFlag && !agentMsgTag && seg.flag) voiceNote(NOTE[seg.flag]);   // а если уже звучит следующая помеченная фраза, повторяем её пометку после отмены
+    phraseFlag = '';
   }
   ui.phrases.hidden = false;
 }
