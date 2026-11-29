@@ -74,6 +74,7 @@
   #said { margin: 0; font-size: 25px; line-height: 1.25; font-weight: 600; -webkit-user-select: text; user-select: text; }
   #heard, #said { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
   #heard { -webkit-line-clamp: 3; }
+  .mark.after { margin: 0 0 0 8px; }
   .mark { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 8px; background: var(--amber); color: #1A1204; font-size: 13px; font-weight: 700; vertical-align: 1px; }
   #said { -webkit-line-clamp: 5; }
 
@@ -139,13 +140,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 7</span>
+      <span>версия 8</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 7;
+const VERSION = 8;
 const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
@@ -222,7 +223,11 @@ const TH_LAUGH = 0.055, TH_SHOUT = 0.15;  // оценки модели ступ�
 // фразу молчит (так сказано в его инструкции), а смех переносится на следующую фразу.
 const onlyLaugh = (t) => { const w = t.replace(/[^A-Za-zА-Яа-яЁё]/g, ''); return /^[аaоoеeиiыэуu]*(?:[хh]+[аaоoеeиiыэуu]*)+$/i.test(w) && (w.match(/[хh]/gi) || []).length >= 2; };
 const RAISED = 1.4;                       // во сколько раз голос должен стать выше обычного, чтобы считать фразу громкой
-const NOTE = { laughing: 'laughing', loud: 'loud', raised: 'raised (use it only if the next phrase is Russian; if it is Turkish, ignore this note)' };
+// laughing — смех с самого начала фразы; late — сначала слова, смех во второй половине или в конце.
+// Условие пишем прямо в пометке: если распознавание само записало смех в тексте фразы, место смеха уже известно точно, пометка не нужна.
+const ONLY = ' (use it only if the text of the next phrase has no laughter written in it; if the text has ha-ha in it, ignore this note)';
+const NOTE = { laughing: 'laughing' + ONLY, late: 'laughing late' + ONLY, loud: 'loud', raised: 'raised (use it only if the next phrase is Russian; if it is Turkish, ignore this note)' };
+const isLaugh = (f) => f === 'laughing' || f === 'late';
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
 try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
@@ -236,6 +241,9 @@ let pendingStats = '';
 // иначе примем его голос из динамика за голос человека. Спокойный ответ слушаем: человек мог заговорить поверх.
 let agentTag = null, agentMsgAt = 0, agentMsgTag = false, muteUntil = 0;
 let phraseFlag = '';     // пометка, которая ушла с фразой, на которую сейчас придёт перевод
+let owedLaugh = 0, owedTimer = null, userTextAt = 0, addedAt = 0;   // смех, который не успел попасть в перевод
+let nextNote = false;   // пометка относится уже к следующей фразе: повторим её после ответа на эту
+const LAUGH_MSG = 'Hahaha!';
 let other = 0;           // обычная высота голоса собеседника (по его турецким фразам), чтобы не принять её за крик хозяина
 // Обычная высота голоса хозяина телефона (Гц). Уточняется по его спокойным русским фразам.
 const BASE_KEY = 'perevodchik.base';
@@ -329,7 +337,7 @@ function statsOf(wins, blocks, flag) {
   for (const w of wins) for (const [i, v] of w.top) if (v > (peak[i] || 0)) peak[i] = v;
   const top = Object.entries(peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
     .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
-  return 'f=' + (flag === 'laughing' ? 1 : flag === 'loud' ? 2 : flag === 'raised' ? 3 : 0) + ' la=' + max('la').toFixed(2) + ' sh=' + max('sh').toFixed(2) +
+  return 'f=' + (flag === 'laughing' ? 1 : flag === 'loud' ? 2 : flag === 'raised' ? 3 : flag === 'late' ? 4 : 0) + ' la=' + max('la').toFixed(2) + ' sh=' + max('sh').toFixed(2) +
     ' lm=' + avg('la').toFixed(2) + ' sm=' + avg('sh').toFixed(2) + ' sp=' + max('sp').toFixed(2) +
     ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + avg('tilt').toFixed(1) +
     ' f0=' + f0 + ' b=' + Math.round(base.f0) + ' t=' + (blocks.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + n + ' ms=' + Math.round(max('ms')) + ' top=' + (top || '-');
@@ -340,7 +348,12 @@ function statsOf(wins, blocks, flag) {
 // поэтому высота, похожая на его обычную, громкой не считается.
 function judgeSound() {
   const from = Date.now() - 8000, wins = seg.wins.filter((w) => w.t > from);
-  return wins.some((w) => w.la >= TH_LAUGH) ? 'laughing' : wins.some((w) => w.sh >= TH_SHOUT) ? 'loud' : '';
+  const first = wins.find((w) => w.la >= TH_LAUGH);
+  if (first) {       // сколько человек уже проговорил до смеха: если около секунды и больше, смех не в начале фразы
+    const before = seg.blocks.filter((b) => b.t > from && b.t < first.t - 1000).length * (tap ? tap.block() : 0.085);
+    return before >= 0.9 ? 'late' : 'laughing';
+  }
+  return wins.some((w) => w.sh >= TH_SHOUT) ? 'loud' : '';
 }
 function judgePitch() {
   const from = Date.now() - 8000;
@@ -352,7 +365,7 @@ function judgePitch() {
 }
 // Смех и крик важнее высоты голоса: если сначала сработала высота (смех тоже звучит высоко), пометку заменяем.
 function raise(f) {
-  if (!f || seg.flag === f || (seg.flag && seg.flag !== 'raised') || (seg.flag === 'raised' && f === 'raised')) return;
+  if (!f || (seg.flag && (seg.flag !== 'raised' || f === 'raised'))) return;
   seg.flag = f; seg.flagAt = seg.flagAt || Date.now(); voiceNote(NOTE[f]);
 }
 
@@ -472,7 +485,7 @@ function startTap() {
       busy = false;
     }, 450);
     tap = {
-      floor: () => floor, db: () => db, blocks: () => blocks, block: () => 4096 / rate,
+      floor: () => floor, db: () => db, blocks: () => blocks, block: () => 4096 / rate, voiceAt: () => lastVoice,
       stop: () => { clearInterval(timer); try { proc.onaudioprocess = null; src.disconnect(); proc.disconnect(); mute.disconnect(); } catch {} },
     };
     tapInfo = 'ok-' + mic.from;
@@ -482,6 +495,17 @@ function startTap() {
 
 // Подключаемся к микрофону сразу, а если он ещё не готов, пробуем ещё несколько раз.
 // В историю разговора уходит служебная строка: версия страницы и удалось ли подключиться.
+// Что телефон делает со звуком микрофона: выравнивание громкости (agc), шумоподавление (ns), подавление эха (ec).
+// Первая цифра — включено ли сейчас, дальше — какие значения телефон вообще разрешает.
+function micInfo() {
+  try {
+    const t = findMic().track;
+    if (!t) return 'none';
+    const s = t.getSettings ? t.getSettings() : {}, c = t.getCapabilities ? t.getCapabilities() : {};
+    const v = (x) => (x === true ? '1' : x === false ? '0' : '-'), k = (x) => (Array.isArray(x) ? x.map(v).join('') : '-');
+    return ['autoGainControl', 'noiseSuppression', 'echoCancellation'].map((key, i) => ['agc', 'ns', 'ec'][i] + v(s[key]) + '/' + k(c[key])).join(',');
+  } catch { return 'err'; }
+}
 function startTapSoon() {
   let n = 0;
   clfTold = false; runErr = '';
@@ -499,7 +523,7 @@ function startTapSoon() {
       if (state !== 'active') return;
       if (/^(ok|err)/.test(clfState)) clfTold = true;
       voiceNote('info blocks=' + (tap ? tap.blocks() : 0) + ' db=' + (tap ? Math.round(tap.db()) : -99) +
-        ' fl=' + (tap ? Math.round(tap.floor()) : -99) + ' ctx=' + (actx ? actx.state : 'none') + ' clf=' + clfState);
+        ' fl=' + (tap ? Math.round(tap.floor()) : -99) + ' ctx=' + (actx ? actx.state : 'none') + ' clf=' + clfState + ' mic=' + micInfo());
     }, 4000);
   };
   attempt();
@@ -507,6 +531,7 @@ function startTapSoon() {
 
 function stopTap() {
   clearTimeout(tapTimer); tapTimer = null;
+  clearTimeout(owedTimer); owedTimer = null; owedLaugh = 0; userTextAt = 0; addedAt = 0; nextNote = false;
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
   mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; phraseFlag = ''; other = 0; resetSeg();
@@ -546,18 +571,37 @@ function tick() {
   ui.hint.textContent = left <= IDLE_WARN_S ? 'Тишина. Сам завершу через ' + left + ' с' : 'Говорите';
 }
 
+// Смех был во фразе, а в перевод не попал: когда перевод договорён, переводчик смеётся сразу после него.
+function payLaugh(due) {
+  if (owedLaugh !== due) return;
+  // за это время пришла новая фраза (или распознавание само записало этот смех): момент упущен
+  if (state !== 'active' || userTextAt > due || Date.now() - due > 20000) { owedLaugh = 0; return; }
+  if (mode === 'speaking') return;                     // переводчик ещё не договорил: дождёмся настоящего конца
+  owedLaugh = 0;
+  if (tap && Date.now() - tap.voiceAt() < 250) return; // человек уже снова говорит: не перебиваем
+  addedAt = Date.now();
+  try { conv && conv.sendUserMessage(LAUGH_MSG); } catch {}
+}
+
 function onMessage(m) {
   if (!m || !m.message) return;
   touch(); lastSound = Date.now();
-  const text = String(m.message).replace(/\[[^\]\n]{1,30}\]\s*/g, '').trim();
-  if (!text) return;
+  const raw = String(m.message), text = raw.replace(/\[[^\]\n]{1,30}\]\s*/g, '').replace(/\s+([.,!?…])/g, '$1').trim();   // на экране — без меток голоса и без пробела перед точкой, который от них остаётся
   if (m.role === 'user' || m.source === 'user') {
-    ui.heard.textContent = text; ui.said.textContent = '';
+    if (!text) return;
+    if (addedAt && Date.now() - addedAt < 6000 && text === LAUGH_MSG) return;   // это наш же «смех после фразы» вернулся текстом, а не новая фраза
+    const ha = onlyLaugh(text);
+    if (!ha) { ui.heard.textContent = text; ui.said.textContent = ''; }
+    else if (!ui.heard.querySelector('.after')) {    // один только смех: фразу и её перевод с экрана не убираем, ставим отметку после фразы
+      const b = document.createElement('b');
+      b.className = 'mark after'; b.textContent = 'смех';
+      ui.heard.append(b);
+    }
     if (tap) {
-      const cutAt = phraseEnd(Date.now()), ru = /[А-Яа-яЁё]/.test(text), ha = onlyLaugh(text);
+      const cutAt = phraseEnd(Date.now()), ru = /[А-Яа-яЁё]/.test(text);
       const wins = seg.wins.filter((w) => w.t <= cutAt), blocks = seg.blocks.filter((b) => b.t <= cutAt);
       const flag = ha ? 'laughing' : seg.flag && seg.flagAt <= cutAt ? seg.flag : '';
-      const label = flag === 'laughing' ? 'смех' : flag === 'loud' || (flag === 'raised' && ru) ? 'громко' : '';
+      const label = ha ? '' : isLaugh(flag) ? 'смех' : flag === 'loud' || (flag === 'raised' && ru) ? 'громко' : '';
       if (label) {
         const b = document.createElement('b');
         b.className = 'mark'; b.textContent = label;
@@ -565,6 +609,7 @@ function onMessage(m) {
       }
       pendingStats = statsOf(wins, blocks, flag) + (ha ? ' ha' : ru ? ' ru' : ' tr');
       phraseFlag = ha ? '' : flag;
+      userTextAt = Date.now();
       const f = blocks.map((b) => b.f0).filter(Boolean);
       if (!ru && !ha && f.length >= 6) other = median(f);
       if (ru && !ha && !flag && f.length >= 8) {     // спокойная русская фраза уточняет обычную высоту голоса (понемногу)
@@ -573,21 +618,30 @@ function onMessage(m) {
         try { localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
       }
       seg.wins = seg.wins.filter((w) => w.t > cutAt); seg.blocks = seg.blocks.filter((b) => b.t > cutAt);
-      if (ha) {                                      // один только смех: ответа не будет, пометка остаётся ждать следующую фразу
-        voiceNote('info ' + pendingStats); pendingStats = '';
-        seg.flag = 'laughing'; seg.flagAt = cutAt - 1; voiceNote(NOTE.laughing);
-      } else if (flag) { seg.flag = ''; seg.flagAt = 0; }
+      if (ha) { voiceNote('info ' + pendingStats); pendingStats = ''; }   // один только смех: переводчик сам посмеётся в ответ, тут же
+      if (seg.flag && seg.flagAt <= cutAt) { seg.flag = ''; seg.flagAt = 0; nextNote = false; }
+      else if (seg.flag) {                           // пометка относится к следующей фразе, которая уже звучит
+        if (isLaugh(seg.flag)) { const f = judgeSound(); if (isLaugh(f)) seg.flag = f; }   // место смеха считаем от начала той фразы
+        nextNote = true;
+      }
       muteUntil = Math.max(muteUntil, Date.now() + 400);   // до начала перевода доли секунды: хвост этой же фразы не оцениваем
     }
   }
   else {
-    ui.said.textContent = text; spent += PER_REPLY;
-    agentMsgAt = Date.now(); agentMsgTag = /\[[^\]\n]{1,30}\]/.test(String(m.message));
+    const lol = onlyLaugh(text), laughed = lol || /\[(laugh|chuckl|giggl)/i.test(raw);
+    if (text && !lol) ui.said.textContent = text;    // смех в ответ на смех перевод с экрана не убирает
+    addedAt = 0; spent += PER_REPLY;
+    agentMsgAt = Date.now(); agentMsgTag = laughed || /\[(shout|scream|yell|angry|excited|urgent)/i.test(raw);   // ответ со смехом или на повышенном тоне
     if (mode === 'speaking') agentTag = agentMsgTag;
     if (pendingStats) { voiceNote('info ' + pendingStats); pendingStats = ''; }
-    if (phraseFlag && !agentMsgTag) voiceNote('normal');    // пометка опоздала или не пригодилась: отменяем, чтобы не прилипла к следующей фразе
-    if (phraseFlag && !agentMsgTag && seg.flag) voiceNote(NOTE[seg.flag]);   // а если уже звучит следующая помеченная фраза, повторяем её пометку после отмены
-    phraseFlag = '';
+    const missed = phraseFlag && !(isLaugh(phraseFlag) ? laughed : /\[(shout|scream|yell)/i.test(raw));
+    if (missed) voiceNote('normal');                   // пометка опоздала или не пригодилась: отменяем, чтобы не прилипла к следующей фразе
+    if ((missed || nextNote) && seg.flag) voiceNote(NOTE[seg.flag]);   // уже звучит следующая помеченная фраза: её пометка должна стоять прямо перед ней
+    if (missed && isLaugh(phraseFlag)) {               // смех был, а в перевод не попал: переводчик посмеётся сразу после фразы
+      const due = owedLaugh = Date.now();
+      setTimeout(() => { if (!owedTimer) payLaugh(due); }, 5000);   // запасной путь: совсем короткий перевод мог пройти без отметки «говорю»
+    }
+    phraseFlag = ''; nextNote = false;
   }
   ui.phrases.hidden = false;
 }
@@ -662,6 +716,11 @@ async function start() {
         if (was === 'speaking' && mode !== 'speaking') {
           if (agentTag !== false) muteUntil = now + 1200;    // после смеха или крика переводчика ждём, пока его звук уйдёт из памяти
           agentTag = null;
+          if (owedLaugh) {                                   // перевод договорён без смеха: досмеиваемся после него
+            const due = owedLaugh;
+            clearTimeout(owedTimer);
+            owedTimer = setTimeout(() => { owedTimer = null; payLaugh(due); }, 700);
+          }
         }
       },
       onMessage,
