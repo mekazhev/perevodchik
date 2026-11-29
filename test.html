@@ -586,7 +586,7 @@ function payLaugh(due) {
 function onMessage(m) {
   if (!m || !m.message) return;
   touch(); lastSound = Date.now();
-  const raw = String(m.message), text = raw.replace(/\[[^\]\n]{1,30}\]\s*/g, '').trim();
+  const raw = String(m.message), text = raw.replace(/\[[^\]\n]{1,30}\]\s*/g, '').replace(/\s+([.,!?…])/g, '$1').trim();   // на экране — без меток голоса и без пробела перед точкой, который от них остаётся
   if (m.role === 'user' || m.source === 'user') {
     if (!text) return;
     if (addedAt && Date.now() - addedAt < 6000 && text === LAUGH_MSG) return;   // это наш же «смех после фразы» вернулся текстом, а не новая фраза
