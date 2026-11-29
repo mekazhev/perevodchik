@@ -48,7 +48,16 @@
       calc(env(safe-area-inset-left) + 20px);
   }
   header h1 { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; }
-  header p { margin: 6px 0 0; font-size: 17px; color: var(--muted); }
+  #langs { display: flex; gap: 8px; margin-top: 12px; }
+  #langs button {
+    appearance: none; flex: 1; min-width: 0; height: 40px; padding: 0 2px; border-radius: 12px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap;
+    transition: opacity .15s ease, background-color .1s ease;
+  }
+  #langs button.on { background: #17233A; border-color: var(--blue); color: var(--text); }
+  #langs button:disabled { opacity: .4; }
+  #langs button.on:disabled { opacity: 1; }
 
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 18px; padding: 10px 0; }
   .now { display: flex; align-items: center; gap: 16px; }
@@ -109,7 +118,11 @@
 <main>
   <header>
     <h1>Переводчик</h1>
-    <p>русский ⇄ турецкий</p>
+    <div id="langs" role="group" aria-label="На какой язык переводить">
+      <button type="button" data-lang="tr">Турецкий</button>
+      <button type="button" data-lang="en">Английский</button>
+      <button type="button" data-lang="es">Испанский</button>
+    </div>
   </header>
 
   <section class="stage" aria-live="polite">
@@ -140,20 +153,28 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 9</span>
+      <span>версия 10</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 9;
-const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
+const VERSION = 10;
+// У каждого языка свой переводчик (агент ElevenLabs) со своей инструкцией; голос и остальные настройки у них одинаковые.
+const LANGS = {
+  tr: { en: 'Turkish', agent: 'agent_8101m8hjd31kefkbxa7r0vbrbmpk' },
+  en: { en: 'English', agent: 'agent_9001m8m47a1mexf84ygnpkesd2dv' },
+  es: { en: 'Spanish', agent: 'agent_3001m8m4ggx5e6zvbd8khzsh2dn3' },
+};
+const LANG_KEY = 'perevodchik.lang';
+let lang = 'tr';
+try { const l = localStorage.getItem(LANG_KEY); if (l && LANGS[l]) lang = l; } catch {}
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
 const IDLE_WARN_S = 15;     // за столько секунд начинает предупреждать
 
 const $ = (id) => document.getElementById(id);
-const ui = { status: $('status'), hint: $('hint'), timer: $('timer'), phrases: $('phrases'), heard: $('heard'), said: $('said'), start: $('start'), stop: $('stop'), left: $('left'), voice: $('voice') };
+const ui = { status: $('status'), hint: $('hint'), timer: $('timer'), phrases: $('phrases'), heard: $('heard'), said: $('said'), start: $('start'), stop: $('stop'), left: $('left'), voice: $('voice'), langs: $('langs') };
 
 let state = 'idle';          // idle | connecting | active | ending
 let conv = null;
@@ -166,7 +187,7 @@ let sdkPromise = null;
 
 // Примерный остаток минут. Точную цифру знает только сайт ElevenLabs.
 // Здесь оценка: остаток на момент сверки минус то, что наговорено с этой страницы.
-const BALANCE = { credits: 17000, at: '2026-11-29T16:00:00Z' };
+const BALANCE = { credits: 15400, at: '2026-11-29T17:15:00Z' };
 const MONTHLY = 30000;        // столько приходит каждое 28-е число
 const PER_ACTIVE_S = 6.67;    // кредитов в секунду, когда кто-то говорит
 const PER_SILENT_S = 2;       // в тишине (с запасом)
@@ -221,12 +242,19 @@ const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouti
 const TH_LAUGH = 0.055, TH_SHOUT = 0.15;  // оценки модели ступенчатые: … 0.039, 0.059, 0.080, 0.107, 0.15, 0.20 …
 // Распознавание речи иногда записывает сам смех как фразу («Ahaha, hohoh»). Это не слова: переводчик на такую
 // фразу молчит (так сказано в его инструкции), а смех переносится на следующую фразу.
-const onlyLaugh = (t) => { const w = t.replace(/[^A-Za-zА-Яа-яЁё]/g, ''); return /^[аaоoеeиiыэуu]*(?:[хh]+[аaоoеeиiыэуu]*)+$/i.test(w) && (w.match(/[хh]/gi) || []).length >= 2; };
+const onlyLaugh = (t) => {
+  const w = t.toLowerCase().replace(/[^\p{L}]/gu, '');
+  const c = (w.match(/[хhj]/) || [''])[0];           // по-испански смех пишут через j: «Jajaja»
+  if (!c || w.length < 4) return false;              // «Ха», «Huh?», «Ajá» — не смех
+  const v = c === 'х' ? 'аеиоыэ' : 'aeioáéíó';       // без «у/u»: «Uh-huh» по-английски значит «да»
+  return new RegExp('^[' + v + ']*(?:' + c + '[' + v + ']+)+' + c + '?$').test(w) && w.split(c).length > 2;
+};
 const RAISED = 1.4;                       // во сколько раз голос должен стать выше обычного, чтобы считать фразу громкой
 // laughing — смех с самого начала фразы; late — сначала слова, смех во второй половине или в конце.
 // Условие пишем прямо в пометке: если распознавание само записало смех в тексте фразы, место смеха уже известно точно, пометка не нужна.
 const ONLY = ' (use it only if the text of the next phrase has no laughter written in it; if the text has ha-ha in it, ignore this note)';
-const NOTE = { laughing: 'laughing' + ONLY, late: 'laughing late' + ONLY, loud: 'loud', raised: 'raised (use it only if the next phrase is Russian; if it is Turkish, ignore this note)' };
+const NOTE = { laughing: 'laughing' + ONLY, late: 'laughing late' + ONLY, loud: 'loud' };
+const noteOf = (f) => (f === 'raised' ? 'raised (use it only if the next phrase is Russian; if it is ' + LANGS[lang].en + ', ignore this note)' : NOTE[f]);
 const isLaugh = (f) => f === 'laughing' || f === 'late';
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
@@ -366,7 +394,7 @@ function judgePitch() {
 // Смех и крик важнее высоты голоса: если сначала сработала высота (смех тоже звучит высоко), пометку заменяем.
 function raise(f) {
   if (!f || (seg.flag && (seg.flag !== 'raised' || f === 'raised'))) return;
-  seg.flag = f; seg.flagAt = seg.flagAt || Date.now(); voiceNote(NOTE[f]);
+  seg.flag = f; seg.flagAt = seg.flagAt || Date.now(); voiceNote(noteOf(f));
 }
 
 // Текст фразы приходит примерно через секунду после её конца. Если в эту секунду человек после паузы
@@ -517,7 +545,7 @@ function startTapSoon() {
     n += 1; startTap();
     if (!tap && voiceOn && actx && n < 8) { tapTimer = setTimeout(attempt, 600); return; }
     if (unhook) unhook();
-    voiceNote('info v' + VERSION + ' tap=' + tapInfo + ' try=' + n + ' ctx=' + (actx ? actx.state + '@' + actx.sampleRate : 'none') + ' ' + where);
+    voiceNote('info v' + VERSION + ' tap=' + tapInfo + ' try=' + n + ' ctx=' + (actx ? actx.state + '@' + actx.sampleRate : 'none') + ' ' + where + ' ' + lang);
     tapTimer = setTimeout(() => {
       tapTimer = null;
       if (state !== 'active') return;
@@ -545,7 +573,26 @@ function show(view, status, hint) {
   const busy = state !== 'idle';
   ui.start.disabled = busy;
   ui.stop.disabled = !(state === 'connecting' || state === 'active');
+  showLang();
 }
+
+// Язык выбирают до разговора; пока разговор идёт, кнопки языка не нажимаются.
+function showLang() {
+  for (const b of ui.langs.children) {
+    const on = b.dataset.lang === lang;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.disabled = state !== 'idle';
+  }
+}
+ui.langs.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-lang]');
+  if (!b || state !== 'idle' || !LANGS[b.dataset.lang]) return;
+  lang = b.dataset.lang;
+  try { localStorage.setItem(LANG_KEY, lang); } catch {}
+  showLang();
+});
+showLang();
 
 function showLive() {
   if (state !== 'active') return;
@@ -607,7 +654,7 @@ function onMessage(m) {
         b.className = 'mark'; b.textContent = label;
         ui.heard.prepend(b);
       }
-      pendingStats = statsOf(wins, blocks, flag) + (ha ? ' ha' : ru ? ' ru' : ' tr');
+      pendingStats = statsOf(wins, blocks, flag) + (ha ? ' ha' : ru ? ' ru' : ' ' + lang);
       phraseFlag = ha ? '' : flag;
       userTextAt = Date.now();
       const f = blocks.map((b) => b.f0).filter(Boolean);
@@ -636,7 +683,7 @@ function onMessage(m) {
     if (pendingStats) { voiceNote('info ' + pendingStats); pendingStats = ''; }
     const missed = phraseFlag && !(isLaugh(phraseFlag) ? laughed : /\[(shout|scream|yell)/i.test(raw));
     if (missed) voiceNote('normal');                   // пометка опоздала или не пригодилась: отменяем, чтобы не прилипла к следующей фразе
-    if ((missed || nextNote) && seg.flag) voiceNote(NOTE[seg.flag]);   // уже звучит следующая помеченная фраза: её пометка должна стоять прямо перед ней
+    if ((missed || nextNote) && seg.flag) voiceNote(noteOf(seg.flag));   // уже звучит следующая помеченная фраза: её пометка должна стоять прямо перед ней
     if (missed && isLaugh(phraseFlag)) {               // смех был, а в перевод не попал: переводчик посмеётся сразу после фразы
       const due = owedLaugh = Date.now();
       setTimeout(() => { if (!owedTimer) payLaugh(due); }, 5000);   // запасной путь: совсем короткий перевод мог пройти без отметки «говорю»
@@ -705,7 +752,7 @@ async function start() {
     try { sdk = await loadSdk(); } catch { sdk = await loadSdk(true); }
     if (cancelled) { finish('user'); return; }
     const session = await sdk.Conversation.startSession({
-      agentId: AGENT_ID,
+      agentId: LANGS[lang].agent,
       connectionType: 'webrtc',
       userId: 'page-v' + VERSION,
       onModeChange: (e) => {
