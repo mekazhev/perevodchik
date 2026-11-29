@@ -139,13 +139,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 4</span>
+      <span>версия 5</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 4;
+const VERSION = 5;
 const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
@@ -211,7 +211,9 @@ loadSdk().catch(() => {});   // заранее, чтобы «Начать» ср
 // Переводчику уходит короткая пометка VOICE, по ней он выбирает подачу фразы.
 // Пометки «VOICE: info» и «VOICE: normal» служебные: по ним видно в истории
 // разговоров, что услышал телефон, и можно подстроить чувствительность.
-const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.2.3';
+// Версии 1.2 и новее в Safari на iPhone не запускаются (им нужен JSPI) и весят 21 МБ; 1.1.1 весит 6 МБ и работает.
+const MP_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@';
+const MP_VERSIONS = ['1.1.1', '0.10.21'];
 const YAMNET = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle', 'Baby laughter'];
 const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouting'];
@@ -219,38 +221,87 @@ const TH_LAUGH = 0.1, TH_SHOUT = 0.15;
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
 try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
-let clfPromise = null, clfState = 'none', actx = null, tap = null, tapInfo = '', tapTimer = null, unhook = null;
+let clfPromise = null, clfState = 'none', clfFails = 0, clfTold = false, runErr = '';
+let actx = null, tap = null, tapInfo = '', tapTimer = null, unhook = null;
 const mics = [], sent = [];
-const utt = { la: 0, sh: 0, las: 0, shs: 0, sp: 0, peak: {}, dbs: [], tilts: [], n: 0, ms: 0, flag: '', flagAt: 0 };
+const utt = { la: 0, sh: 0, las: 0, shs: 0, sp: 0, peak: {}, dbs: [], tilts: [], f0s: [], n: 0, ms: 0, flag: '', flagAt: 0 };
 let pendingStats = '', quietUntil = 0;
 
-function showVoice() { ui.voice.textContent = 'Смех и крик: ' + (voiceOn ? 'вкл' : 'выкл'); }
+// Галочка: распознаватель звуков загрузился и прошёл пробный расчёт. Крестик: на этом устройстве он не запустился.
+function showVoice() {
+  const mark = !voiceOn ? '' : clfState.startsWith('ok') ? ' ✓' : clfState.startsWith('err') ? ' ✗' : '';
+  ui.voice.textContent = 'Смех и крик: ' + (voiceOn ? 'вкл' : 'выкл') + mark;
+}
 showVoice();
 ui.voice.addEventListener('click', () => {
   voiceOn = !voiceOn;
   try { localStorage.setItem(VOICE_KEY, voiceOn ? '1' : '0'); } catch {}
   showVoice();
+  if (voiceOn) loadClassifier().catch(() => {});
 });
 
 function loadClassifier() {
   if (!clfPromise) {
+    if (clfFails >= 2) return Promise.reject(new Error(clfState));   // дважды не вышло: больше не пробуем до перезагрузки страницы
     const t0 = performance.now();
     clfState = 'loading';
     clfPromise = (async () => {
-      const mp = await import(MP + '/audio_bundle.mjs');
-      const files = await mp.FilesetResolver.forAudioTasks(MP + '/wasm');
-      const clf = await mp.AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: YAMNET }, maxResults: -1 });
-      clfState = 'ok' + Math.round(performance.now() - t0);
-      return clf;
-    })().catch((e) => { clfPromise = null; clfState = 'err:' + String(e).slice(0, 60); throw e; });
+      let last = null;
+      for (const v of MP_VERSIONS) {
+        try {
+          const mp = await import(MP_BASE + v + '/audio_bundle.mjs');
+          const files = await mp.FilesetResolver.forAudioTasks(MP_BASE + v + '/wasm');
+          const clf = await mp.AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: YAMNET }, maxResults: -1 });
+          const probe = new Float32Array(48000);     // пробный расчёт: секунда гудения
+          for (let i = 0; i < probe.length; i++) probe[i] = 0.2 * Math.sin(i * 0.0288) * (0.5 + 0.5 * Math.sin(i * 0.0004));
+          const out = clf.classify(probe, 48000);
+          if (!(out && out[0] && out[0].classifications[0].categories.length > 100)) throw new Error('probe gave no categories');
+          clfState = 'ok' + Math.round(performance.now() - t0) + '@' + v;
+          return clf;
+        } catch (e) { last = e; clfState = 'loading after ' + v + ': ' + String(e).slice(0, 100); }
+      }
+      throw last || new Error('no version');
+    })();
+    clfPromise.then(() => {}, (e) => { clfPromise = null; clfFails += 1; clfState = 'err:' + String(e).slice(0, 160); })
+      .then(() => { showVoice(); tellClf(); });
   }
   return clfPromise;
 }
 setTimeout(() => { if (voiceOn) loadClassifier().catch(() => {}); }, 1500);   // заранее, чтобы первая фраза не ждала
 
+// Один раз за разговор сообщаем в служебную строку, чем кончилась загрузка распознавателя.
+function tellClf() {
+  if (state !== 'active' || clfTold || !/^(ok|err)/.test(clfState)) return;
+  clfTold = true; voiceNote('info clf=' + clfState);
+}
+
+// Высота голоса по одному блоку звука (≈85 мс): автокорреляция на прореженном сигнале. 0 = голоса нет.
+function pitchOf(x, rate) {
+  const D = Math.max(1, Math.round(rate / 12000)), sr = rate / D, N = Math.floor(x.length / D);
+  const y = new Float32Array(N);
+  let mean = 0;
+  for (let i = 0; i < N; i++) { let v = 0; for (let k = 0; k < D; k++) v += x[i * D + k]; y[i] = v / D; mean += y[i]; }
+  mean /= N;
+  let e = 0;
+  for (let i = 0; i < N; i++) { y[i] -= mean; e += y[i] * y[i]; }
+  if (e < 1e-5) return 0;
+  const lo = Math.floor(sr / 420), hi = Math.min(N - 2, Math.ceil(sr / 70));
+  const r = new Float32Array(hi + 1);
+  let best = 0;
+  for (let lag = lo; lag <= hi; lag++) {
+    let c = 0, e1 = 0, e2 = 0;
+    for (let i = 0; i + lag < N; i++) { c += y[i] * y[i + lag]; e1 += y[i] * y[i]; e2 += y[i + lag] * y[i + lag]; }
+    r[lag] = c / Math.sqrt(e1 * e2 + 1e-12);
+    if (r[lag] > best) best = r[lag];
+  }
+  if (best < 0.6) return 0;
+  for (let lag = lo; lag <= hi; lag++) if (r[lag] >= 0.9 * best && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) return sr / lag;
+  return 0;
+}
+
 function resetUtt() {
   utt.la = 0; utt.sh = 0; utt.las = 0; utt.shs = 0; utt.sp = 0; utt.peak = {};
-  utt.dbs = []; utt.tilts = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0;
+  utt.dbs = []; utt.tilts = []; utt.f0s = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0;
 }
 
 function uttStats() {
@@ -260,10 +311,12 @@ function uttStats() {
   const top = Object.entries(utt.peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
     .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
   const avg = (x) => (utt.n ? x / utt.n : 0).toFixed(2);
+  const f = utt.f0s.slice().sort((a, b) => a - b);
+  const f0 = f.length ? Math.round(f[Math.floor(f.length / 2)]) + '/' + Math.round(f[Math.min(f.length - 1, Math.floor(f.length * 0.9))]) + '/' + f.length : '-';
   return 'f=' + (utt.flag === 'laughing' ? 1 : utt.flag ? 2 : 0) + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
     ' lm=' + avg(utt.las) + ' sm=' + avg(utt.shs) + ' sp=' + utt.sp.toFixed(2) +
     ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) +
-    ' t=' + (utt.dbs.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms) + ' top=' + (top || '-');
+    ' f0=' + f0 + ' t=' + (utt.dbs.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms) + ' top=' + (top || '-');
 }
 
 function voiceNote(text) { try { conv && conv.sendContextualUpdate('VOICE: ' + text); } catch {} }
@@ -317,7 +370,10 @@ function startTap() {
       floor = db < floor ? db : Math.min(-30, floor + 0.02);
       if (db > floor + 12 && db > -55) {
         lastVoice = Date.now();
-        if (state === 'active' && mode !== 'speaking' && utt.dbs.length < 600) utt.dbs.push(db);
+        if (state === 'active' && mode !== 'speaking' && utt.dbs.length < 600) {
+          utt.dbs.push(db);
+          const f0 = pitchOf(x, rate); if (f0) utt.f0s.push(f0);
+        }
       }
     };
     src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(actx.destination);
@@ -355,7 +411,10 @@ function startTap() {
           const f = utt.la >= TH_LAUGH ? 'laughing' : utt.sh >= TH_SHOUT ? 'loud' : '';
           if (f) { utt.flag = f; utt.flagAt = Date.now(); voiceNote(f); }
         }
-      } catch (e) { console.warn('[perevodchik] voice watch:', String(e)); }
+      } catch (e) {
+        console.warn('[perevodchik] voice watch:', String(e));
+        if (!runErr && clfState.startsWith('ok')) { runErr = String(e).slice(0, 140); voiceNote('info clf run error: ' + runErr); }
+      }
       busy = false;
     }, 450);
     tap = {
@@ -371,6 +430,7 @@ function startTap() {
 // В историю разговора уходит служебная строка: версия страницы и удалось ли подключиться.
 function startTapSoon() {
   let n = 0;
+  clfTold = false; runErr = '';
   const where = (/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'desktop') +
     (navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches) ? '-app' : '-web');
   const attempt = () => {
@@ -382,7 +442,9 @@ function startTapSoon() {
     voiceNote('info v' + VERSION + ' tap=' + tapInfo + ' try=' + n + ' ctx=' + (actx ? actx.state + '@' + actx.sampleRate : 'none') + ' ' + where);
     tapTimer = setTimeout(() => {
       tapTimer = null;
-      if (state === 'active') voiceNote('info blocks=' + (tap ? tap.blocks() : 0) + ' db=' + (tap ? Math.round(tap.db()) : -99) +
+      if (state !== 'active') return;
+      if (/^(ok|err)/.test(clfState)) clfTold = true;
+      voiceNote('info blocks=' + (tap ? tap.blocks() : 0) + ' db=' + (tap ? Math.round(tap.db()) : -99) +
         ' fl=' + (tap ? Math.round(tap.floor()) : -99) + ' ctx=' + (actx ? actx.state : 'none') + ' clf=' + clfState);
     }, 4000);
   };
