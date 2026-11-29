@@ -139,13 +139,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 6</span>
+      <span>версия 7</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 6;
+const VERSION = 7;
 const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
@@ -217,7 +217,10 @@ const MP_VERSIONS = ['1.1.1', '0.10.21'];
 const YAMNET = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle', 'Baby laughter'];
 const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouting'];
-const TH_LAUGH = 0.06, TH_SHOUT = 0.15;   // оценки модели ступенчатые: … 0.04, 0.06, 0.08, 0.11, 0.15, 0.20 …
+const TH_LAUGH = 0.055, TH_SHOUT = 0.15;  // оценки модели ступенчатые: … 0.039, 0.059, 0.080, 0.107, 0.15, 0.20 …
+// Распознавание речи иногда записывает сам смех как фразу («Ahaha, hohoh»). Это не слова: переводчик на такую
+// фразу молчит (так сказано в его инструкции), а смех переносится на следующую фразу.
+const onlyLaugh = (t) => { const w = t.replace(/[^A-Za-zА-Яа-яЁё]/g, ''); return /^[аaоoеeиiыэуu]*(?:[хh]+[аaоoеeиiыэуu]*)+$/i.test(w) && (w.match(/[хh]/gi) || []).length >= 2; };
 const RAISED = 1.4;                       // во сколько раз голос должен стать выше обычного, чтобы считать фразу громкой
 const NOTE = { laughing: 'laughing', loud: 'loud', raised: 'raised (use it only if the next phrase is Russian; if it is Turkish, ignore this note)' };
 const VOICE_KEY = 'perevodchik.voice';
@@ -551,26 +554,29 @@ function onMessage(m) {
   if (m.role === 'user' || m.source === 'user') {
     ui.heard.textContent = text; ui.said.textContent = '';
     if (tap) {
-      const cutAt = phraseEnd(Date.now()), ru = /[А-Яа-яЁё]/.test(text);
+      const cutAt = phraseEnd(Date.now()), ru = /[А-Яа-яЁё]/.test(text), ha = onlyLaugh(text);
       const wins = seg.wins.filter((w) => w.t <= cutAt), blocks = seg.blocks.filter((b) => b.t <= cutAt);
-      const flag = seg.flag && seg.flagAt <= cutAt ? seg.flag : '';
+      const flag = ha ? 'laughing' : seg.flag && seg.flagAt <= cutAt ? seg.flag : '';
       const label = flag === 'laughing' ? 'смех' : flag === 'loud' || (flag === 'raised' && ru) ? 'громко' : '';
       if (label) {
         const b = document.createElement('b');
         b.className = 'mark'; b.textContent = label;
         ui.heard.prepend(b);
       }
-      pendingStats = statsOf(wins, blocks, flag) + (ru ? ' ru' : ' tr');
-      phraseFlag = flag;
+      pendingStats = statsOf(wins, blocks, flag) + (ha ? ' ha' : ru ? ' ru' : ' tr');
+      phraseFlag = ha ? '' : flag;
       const f = blocks.map((b) => b.f0).filter(Boolean);
-      if (!ru && f.length >= 6) other = median(f);
-      if (ru && !flag && f.length >= 8) {            // спокойная русская фраза уточняет обычную высоту голоса (понемногу)
+      if (!ru && !ha && f.length >= 6) other = median(f);
+      if (ru && !ha && !flag && f.length >= 8) {     // спокойная русская фраза уточняет обычную высоту голоса (понемногу)
         const m = Math.min(base.f0 * 1.15, Math.max(base.f0 * 0.85, median(f)));
         base = { f0: base.f0 * 0.7 + m * 0.3, n: base.n + 1 };
         try { localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
       }
       seg.wins = seg.wins.filter((w) => w.t > cutAt); seg.blocks = seg.blocks.filter((b) => b.t > cutAt);
-      if (flag) { seg.flag = ''; seg.flagAt = 0; }
+      if (ha) {                                      // один только смех: ответа не будет, пометка остаётся ждать следующую фразу
+        voiceNote('info ' + pendingStats); pendingStats = '';
+        seg.flag = 'laughing'; seg.flagAt = cutAt - 1; voiceNote(NOTE.laughing);
+      } else if (flag) { seg.flag = ''; seg.flagAt = 0; }
       muteUntil = Math.max(muteUntil, Date.now() + 400);   // до начала перевода доли секунды: хвост этой же фразы не оцениваем
     }
   }
