@@ -139,13 +139,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 5</span>
+      <span>версия 6</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 5;
+const VERSION = 6;
 const AGENT_ID = 'agent_8101m8hjd31kefkbxa7r0vbrbmpk';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.38.0/+esm';
 const IDLE_LIMIT_S = 120;   // сам завершает разговор после стольких секунд тишины
@@ -217,15 +217,24 @@ const MP_VERSIONS = ['1.1.1', '0.10.21'];
 const YAMNET = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 const LAUGH = ['Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle', 'Baby laughter'];
 const SHOUT = ['Shout', 'Yell', 'Bellow', 'Whoop', 'Screaming', 'Children shouting'];
-const TH_LAUGH = 0.1, TH_SHOUT = 0.15;
+const TH_LAUGH = 0.06, TH_SHOUT = 0.15;   // оценки модели ступенчатые: … 0.04, 0.06, 0.08, 0.11, 0.15, 0.20 …
+const RAISED = 1.4;                       // во сколько раз голос должен стать выше обычного, чтобы считать фразу громкой
 const VOICE_KEY = 'perevodchik.voice';
 let voiceOn = true;
 try { voiceOn = localStorage.getItem(VOICE_KEY) !== '0'; } catch {}
 let clfPromise = null, clfState = 'none', clfFails = 0, clfTold = false, runErr = '';
 let actx = null, tap = null, tapInfo = '', tapTimer = null, unhook = null;
 const mics = [], sent = [];
-const utt = { la: 0, sh: 0, las: 0, shs: 0, sp: 0, peak: {}, dbs: [], tilts: [], f0s: [], n: 0, ms: 0, flag: '', flagAt: 0 };
-let pendingStats = '', quietUntil = 0;
+// Всё, что услышано с последней распознанной фразы: оценки по окнам и замеры по блокам, каждый со временем.
+const seg = { wins: [], blocks: [], flag: '', flagAt: 0 };
+let pendingStats = '';
+// Переводчик сам смеётся или кричит, когда в ответе есть метка в квадратных скобках. Такой ответ не слушаем,
+// иначе примем его голос из динамика за голос человека. Спокойный ответ слушаем: человек мог заговорить поверх.
+let agentTag = null, agentMsgAt = 0, agentMsgTag = false, muteUntil = 0;
+// Обычная высота голоса хозяина телефона (Гц). Уточняется по его спокойным русским фразам.
+const BASE_KEY = 'perevodchik.base';
+let base = { f0: 135, n: 0 };
+try { const b = JSON.parse(localStorage.getItem(BASE_KEY) || 'null'); if (b && b.f0 > 60 && b.f0 < 400) base = { f0: b.f0, n: b.n || 0 }; } catch {}
 
 // Галочка: распознаватель звуков загрузился и прошёл пробный расчёт. Крестик: на этом устройстве он не запустился.
 function showVoice() {
@@ -299,24 +308,46 @@ function pitchOf(x, rate) {
   return 0;
 }
 
-function resetUtt() {
-  utt.la = 0; utt.sh = 0; utt.las = 0; utt.shs = 0; utt.sp = 0; utt.peak = {};
-  utt.dbs = []; utt.tilts = []; utt.f0s = []; utt.n = 0; utt.ms = 0; utt.flag = ''; utt.flagAt = 0;
+function resetSeg() { seg.wins = []; seg.blocks = []; seg.flag = ''; seg.flagAt = 0; }
+const median = (a) => { if (!a.length) return 0; const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+const quiet = () => (mode === 'speaking' ? agentTag !== false : Date.now() < muteUntil);
+
+function statsOf(wins, blocks, flag) {
+  const d = blocks.map((b) => b.db).sort((a, b) => a - b);
+  const p90 = d.length ? d[Math.min(d.length - 1, Math.floor(d.length * 0.9))] : -99;
+  const f = blocks.map((b) => b.f0).filter(Boolean).sort((a, b) => a - b);
+  const f0 = f.length ? Math.round(f[Math.floor(f.length / 2)]) + '/' + Math.round(f[Math.min(f.length - 1, Math.floor(f.length * 0.9))]) + '/' + f.length : '-';
+  const n = wins.length;
+  const max = (k) => wins.reduce((a, w) => Math.max(a, w[k]), 0), avg = (k) => (n ? wins.reduce((a, w) => a + w[k], 0) / n : 0);
+  const peak = {};
+  for (const w of wins) for (const [i, v] of w.top) if (v > (peak[i] || 0)) peak[i] = v;
+  const top = Object.entries(peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
+    .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
+  return 'f=' + (flag === 'laughing' ? 1 : flag === 'loud' ? 2 : flag === 'raised' ? 3 : 0) + ' la=' + max('la').toFixed(2) + ' sh=' + max('sh').toFixed(2) +
+    ' lm=' + avg('la').toFixed(2) + ' sm=' + avg('sh').toFixed(2) + ' sp=' + max('sp').toFixed(2) +
+    ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + avg('tilt').toFixed(1) +
+    ' f0=' + f0 + ' b=' + Math.round(base.f0) + ' t=' + (blocks.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + n + ' ms=' + Math.round(max('ms')) + ' top=' + (top || '-');
 }
 
-function uttStats() {
-  const d = utt.dbs.slice().sort((a, b) => a - b);
-  const p90 = d.length ? d[Math.min(d.length - 1, Math.floor(d.length * 0.9))] : -99;
-  const tilt = utt.tilts.length ? utt.tilts.reduce((a, b) => a + b, 0) / utt.tilts.length : 0;
-  const top = Object.entries(utt.peak).sort((a, b) => b[1] - a[1]).slice(0, 4)
-    .map(([k, v]) => k + ':' + Math.round(v * 100)).join(',');   // номер звука в таблице YAMNet и уверенность в процентах
-  const avg = (x) => (utt.n ? x / utt.n : 0).toFixed(2);
-  const f = utt.f0s.slice().sort((a, b) => a - b);
-  const f0 = f.length ? Math.round(f[Math.floor(f.length / 2)]) + '/' + Math.round(f[Math.min(f.length - 1, Math.floor(f.length * 0.9))]) + '/' + f.length : '-';
-  return 'f=' + (utt.flag === 'laughing' ? 1 : utt.flag ? 2 : 0) + ' la=' + utt.la.toFixed(2) + ' sh=' + utt.sh.toFixed(2) +
-    ' lm=' + avg(utt.las) + ' sm=' + avg(utt.shs) + ' sp=' + utt.sp.toFixed(2) +
-    ' db=' + Math.round(p90) + ' fl=' + Math.round(tap ? tap.floor() : -99) + ' ti=' + tilt.toFixed(1) +
-    ' f0=' + f0 + ' t=' + (utt.dbs.length * (tap ? tap.block() : 0)).toFixed(1) + ' n=' + utt.n + ' ms=' + Math.round(utt.ms) + ' top=' + (top || '-');
+// Решение по фразе: смех и крик узнаёт модель звуков, а просто громкую речь выдаёт высота голоса
+// (громкость микрофон телефона выравнивает сам, по ней не понять).
+function judge() {
+  const from = Date.now() - 8000, wins = seg.wins.filter((w) => w.t > from);
+  if (wins.some((w) => w.la >= TH_LAUGH)) return 'laughing';
+  if (wins.some((w) => w.sh >= TH_SHOUT)) return 'loud';
+  const f = seg.blocks.filter((b) => b.t > from).map((b) => b.f0).filter(Boolean);
+  return f.length >= 10 && median(f) >= RAISED * base.f0 ? 'raised' : '';
+}
+
+// Текст фразы приходит примерно через секунду после её конца. Если в эту секунду человек после паузы
+// заговорил снова, этот новый звук относится уже к следующей фразе. Возвращает границу между ними.
+function phraseEnd(now) {
+  const b = seg.blocks;
+  if (!b.length || now - b[b.length - 1].t > 500) return now;          // сейчас тишина: новой фразы нет
+  for (let i = b.length - 1; i > 0 && b[i].t > now - 2000; i--) {
+    if (b[i].t - b[i - 1].t >= 350) return b[i].t - 1;                 // пауза найдена: новая фраза началась здесь
+  }
+  return now;                                                           // звук шёл без пауз: это хвост той же фразы
 }
 
 function voiceNote(text) { try { conv && conv.sendContextualUpdate('VOICE: ' + text); } catch {} }
@@ -370,10 +401,7 @@ function startTap() {
       floor = db < floor ? db : Math.min(-30, floor + 0.02);
       if (db > floor + 12 && db > -55) {
         lastVoice = Date.now();
-        if (state === 'active' && mode !== 'speaking' && utt.dbs.length < 600) {
-          utt.dbs.push(db);
-          const f0 = pitchOf(x, rate); if (f0) utt.f0s.push(f0);
-        }
+        if (state === 'active' && !quiet()) seg.blocks.push({ t: lastVoice, db, f0: pitchOf(x, rate) });
       }
     };
     src.connect(an); src.connect(proc); proc.connect(mute); mute.connect(actx.destination);
@@ -386,34 +414,41 @@ function startTap() {
       if (state !== 'active' || busy) return;
       if (blocks === seen) { stuck += 1; if (stuck % 4 === 0) { try { actx.resume(); } catch {} } } else { seen = blocks; stuck = 0; }
       const now = Date.now(), talking = now - lastVoice < 500;
-      if (utt.flag && now - lastVoice > 6000) { voiceNote('normal | orphan ' + uttStats()); resetUtt(); }   // пометка была, а фразы так и не прозвучало
-      if (mode === 'speaking' || now < quietUntil || !talking || filled < ring.length) return;
+      if (now - lastVoice > 6000 && (seg.flag || seg.wins.length || seg.blocks.length)) {   // звук был, а фразы так и не прозвучало
+        if (seg.flag) voiceNote('normal | orphan ' + statsOf(seg.wins, seg.blocks, seg.flag));
+        resetSeg();
+      }
+      if (seg.blocks.length && seg.blocks[0].t < now - 30000) {      // долгий шум без единой фразы: старое не копим
+        seg.blocks = seg.blocks.filter((x) => x.t >= now - 30000); seg.wins = seg.wins.filter((x) => x.t >= now - 30000);
+      }
+      if (quiet() || !talking || filled < ring.length) return;
       busy = true;
       try {
-        an.getFloatFrequencyData(spec); utt.tilts.push(band(2000, 4000) - band(150, 800));
+        an.getFloatFrequencyData(spec);
+        const tilt = band(2000, 4000) - band(150, 800);
         const buf = new Float32Array(ring.length);
         buf.set(ring.subarray(w)); buf.set(ring.subarray(0, w), ring.length - w);
         const clf = await loadClassifier();
         const t0 = performance.now();
-        let la = 0, sh = 0;
+        let la = 0, sh = 0, sp = 0;
+        const top = [];
         for (const r of clf.classify(buf, rate)) {
           for (const c of r.classifications[0].categories) {
             const k = c.categoryName, v = c.score;
-            if (k === 'Speech') { if (v > utt.sp) utt.sp = v; continue; }
+            if (k === 'Speech') { if (v > sp) sp = v; continue; }
             if (k === 'Silence') continue;
             if (LAUGH.includes(k)) { if (v > la) la = v; } else if (SHOUT.includes(k)) { if (v > sh) sh = v; }
-            if (v >= 0.03 && v > (utt.peak[c.index] || 0)) utt.peak[c.index] = v;
+            if (v >= 0.03) top.push([c.index, v]);
           }
         }
-        utt.la = Math.max(utt.la, la); utt.sh = Math.max(utt.sh, sh); utt.las += la; utt.shs += sh;
-        utt.n += 1; utt.ms = Math.max(utt.ms, performance.now() - t0);
-        if (!utt.flag && Date.now() - lastVoice < 500) {
-          const f = utt.la >= TH_LAUGH ? 'laughing' : utt.sh >= TH_SHOUT ? 'loud' : '';
-          if (f) { utt.flag = f; utt.flagAt = Date.now(); voiceNote(f); }
-        }
+        if (!quiet()) seg.wins.push({ t: Date.now(), la, sh, sp, tilt, ms: performance.now() - t0, top });
       } catch (e) {
         console.warn('[perevodchik] voice watch:', String(e));
         if (!runErr && clfState.startsWith('ok')) { runErr = String(e).slice(0, 140); voiceNote('info clf run error: ' + runErr); }
+      }
+      if (!seg.flag && !quiet() && Date.now() - lastVoice < 500) {
+        const f = judge();
+        if (f) { seg.flag = f; seg.flagAt = Date.now(); voiceNote(f); }
       }
       busy = false;
     }, 450);
@@ -455,7 +490,7 @@ function stopTap() {
   clearTimeout(tapTimer); tapTimer = null;
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
-  mics.length = 0; sent.length = 0; pendingStats = ''; quietUntil = 0; resetUtt();
+  mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; resetSeg();
   try { actx && actx.suspend(); } catch {}
 }
 
@@ -500,17 +535,31 @@ function onMessage(m) {
   if (m.role === 'user' || m.source === 'user') {
     ui.heard.textContent = text; ui.said.textContent = '';
     if (tap) {
-      if (utt.flag) {
+      const cutAt = phraseEnd(Date.now()), ru = /[А-Яа-яЁё]/.test(text);
+      const wins = seg.wins.filter((w) => w.t <= cutAt), blocks = seg.blocks.filter((b) => b.t <= cutAt);
+      const flag = seg.flag && seg.flagAt <= cutAt ? seg.flag : '';
+      const label = flag === 'laughing' ? 'смех' : flag === 'loud' || (flag === 'raised' && ru) ? 'громко' : '';
+      if (label) {
         const b = document.createElement('b');
-        b.className = 'mark'; b.textContent = utt.flag === 'laughing' ? 'смех' : 'громко';
+        b.className = 'mark'; b.textContent = label;
         ui.heard.prepend(b);
       }
-      pendingStats = uttStats(); resetUtt(); quietUntil = Date.now() + 3000;
+      pendingStats = statsOf(wins, blocks, flag) + (ru ? ' ru' : ' tr');
+      const f = blocks.map((b) => b.f0).filter(Boolean);
+      if (ru && !flag && f.length >= 8) {            // спокойная русская фраза уточняет обычную высоту голоса (понемногу)
+        const m = Math.min(base.f0 * 1.15, Math.max(base.f0 * 0.85, median(f)));
+        base = { f0: base.f0 * 0.7 + m * 0.3, n: base.n + 1 };
+        try { localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
+      }
+      seg.wins = seg.wins.filter((w) => w.t > cutAt); seg.blocks = seg.blocks.filter((b) => b.t > cutAt);
+      if (flag) { seg.flag = ''; seg.flagAt = 0; }
     }
   }
   else {
     ui.said.textContent = text; spent += PER_REPLY;
-    if (pendingStats) { voiceNote('normal | ' + pendingStats); pendingStats = ''; }
+    agentMsgAt = Date.now(); agentMsgTag = /\[[^\]\n]{1,30}\]/.test(String(m.message));
+    if (mode === 'speaking') agentTag = agentMsgTag;
+    if (pendingStats) { voiceNote('info ' + pendingStats); pendingStats = ''; }
   }
   ui.phrases.hidden = false;
 }
@@ -580,7 +629,12 @@ async function start() {
       onModeChange: (e) => {
         const was = mode;
         mode = (e && e.mode) || 'listening'; touch(); showLive();
-        if (was === 'speaking' && mode !== 'speaking') { resetUtt(); quietUntil = 0; }   // перевод договорён, слушаем новую фразу с чистого листа
+        const now = Date.now();
+        if (mode === 'speaking' && was !== 'speaking') agentTag = now - agentMsgAt < 1500 ? agentMsgTag : null;   // пока текст ответа не пришёл, не слушаем
+        if (was === 'speaking' && mode !== 'speaking') {
+          if (agentTag !== false) muteUntil = now + 1200;    // после смеха или крика переводчика ждём, пока его звук уйдёт из памяти
+          agentTag = null;
+        }
       },
       onMessage,
       onError: (msg) => { lastError = String(msg || ''); console.warn('[perevodchik] error:', lastError); },
