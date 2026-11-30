@@ -153,13 +153,13 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 10</span>
+      <span>версия 11</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 10;
+const VERSION = 11;
 // У каждого языка свой переводчик (агент ElevenLabs) со своей инструкцией; голос и остальные настройки у них одинаковые.
 const LANGS = {
   tr: { en: 'Turkish', agent: 'agent_8101m8hjd31kefkbxa7r0vbrbmpk' },
@@ -429,6 +429,15 @@ function hookMic() {
   };
 }
 
+// Пока переводчик говорит, микрофон закрыт. Иначе телефон слышит собственный перевод из динамика,
+// принимает его за речь собеседника и переводит обратно (так и было: «Sí, todo está bien» → «Да, всё нормально» → снова по-испански).
+let gateTimer = null;
+function micGate(off) {
+  clearTimeout(gateTimer); gateTimer = null;
+  for (const t of [...mics.map((s) => s.getAudioTracks()[0]), ...sent]) { try { if (t && t.readyState === 'live') t.enabled = !off; } catch {} }
+}
+function openMicSoon(ms) { clearTimeout(gateTimer); gateTimer = setTimeout(() => micGate(false), ms); }
+
 function findMic() {
   const live = (t) => t && t.readyState === 'live';
   const a = mics.map((s) => s.getAudioTracks()[0]).filter(live).pop(), b = sent.filter(live).pop();
@@ -562,6 +571,7 @@ function stopTap() {
   clearTimeout(owedTimer); owedTimer = null; owedLaugh = 0; userTextAt = 0; addedAt = 0; nextNote = false;
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
+  micGate(false);
   mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; phraseFlag = ''; other = 0; resetSeg();
   try { actx && actx.suspend(); } catch {}
 }
@@ -675,6 +685,7 @@ function onMessage(m) {
     }
   }
   else {
+    micGate(true); openMicSoon(2500);                // сейчас зазвучит перевод; если отметка «говорю» так и не придёт, микрофон откроется сам
     const lol = onlyLaugh(text), laughed = lol || /\[(laugh|chuckl|giggl)/i.test(raw);
     if (text && !lol) ui.said.textContent = text;    // смех в ответ на смех перевод с экрана не убирает
     addedAt = 0; spent += PER_REPLY;
@@ -746,7 +757,7 @@ async function start() {
   ui.heard.textContent = ''; ui.said.textContent = ''; ui.phrases.hidden = true;
   show('connecting', 'Соединяю…', 'Пара секунд');
   if (voiceOn) { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {} }
-  if (voiceOn) hookMic();
+  hookMic();
   try {
     let sdk;
     try { sdk = await loadSdk(); } catch { sdk = await loadSdk(true); }
@@ -759,14 +770,16 @@ async function start() {
         const was = mode;
         mode = (e && e.mode) || 'listening'; touch(); showLive();
         const now = Date.now();
+        if (mode === 'speaking') micGate(true);
         if (mode === 'speaking' && was !== 'speaking') agentTag = now - agentMsgAt < 1500 ? agentMsgTag : null;   // пока текст ответа не пришёл, не слушаем
         if (was === 'speaking' && mode !== 'speaking') {
+          openMicSoon(600);                                  // звук из динамика ещё доигрывает долю секунды
           if (agentTag !== false) muteUntil = now + 1200;    // после смеха или крика переводчика ждём, пока его звук уйдёт из памяти
           agentTag = null;
           if (owedLaugh) {                                   // перевод договорён без смеха: досмеиваемся после него
             const due = owedLaugh;
             clearTimeout(owedTimer);
-            owedTimer = setTimeout(() => { owedTimer = null; payLaugh(due); }, 700);
+            owedTimer = setTimeout(() => { owedTimer = null; payLaugh(due); }, 1000);   // микрофон открывается через 0,6 с, даём ему услышать, не говорит ли человек
           }
         }
       },
@@ -785,6 +798,7 @@ async function start() {
     try { session.setVolume && session.setVolume({ volume: 1 }); } catch {}
     lockScreen();
     startTapSoon();
+    if (!voiceOn) setTimeout(() => { if (unhook) unhook(); }, 5000);
     ticker = setInterval(tick, 500);
     showLive(); tick();
   } catch (e) {
