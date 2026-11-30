@@ -432,10 +432,11 @@ function hookMic() {
 // Пока переводчик говорит, микрофон закрыт. Иначе телефон слышит собственный перевод из динамика,
 // принимает его за речь собеседника и переводит обратно (так и было: «Sí, todo está bien» → «Да, всё нормально» → снова по-испански).
 // Точный сигнал — сам звук перевода: библиотека разговора сообщает о каждом слышном кусочке (по 25 мс).
-// Микрофон открывается, когда звука нет 0,45 с. Если на устройстве такого сигнала нет, работает запасной:
-// отметка «говорю» от сервера. Она запаздывает, поэтому после неё ждём дольше.
-const HOLD_MS = 450, MODE_HOLD_MS = 600, TEXT_HOLD_MS = 2500, GATE_MAX_MS = 30000;
-let gateTimer = null, gateOff = false, gateAt = 0;
+// Микрофон открывается, когда звука нет 0,4 с. Если в переводе несколько предложений (или его текст ещё не пришёл),
+// ждём 0,65 с: между предложениями голос молчит до полусекунды, и открывать микрофон в каждой такой паузе незачем.
+// Если на устройстве сигнала о звуке нет, работает запасной: отметка «говорю» от сервера. Она запаздывает (до секунды).
+const HOLD_MS = 400, HOLD_LONG_MS = 650, MODE_HOLD_MS = 600, TEXT_HOLD_MS = 2500, GATE_MAX_MS = 30000;
+let gateTimer = null, gateOff = false, gateAt = 0, holdMs = HOLD_LONG_MS;
 let outAt = 0, outN = 0, burstAt = 0, spokeAt = 0, endedAt = 0;   // когда слышали звук перевода и когда приходили отметки
 let gA = '-', gB = '-', gWait = '';                               // замеры для служебной строки (см. gateInfo)
 const liveMics = () => [...new Set([...mics.map((s) => s.getAudioTracks()[0]), ...sent])].filter((t) => t && t.readyState === 'live');
@@ -453,7 +454,7 @@ function onOut() {                                   // слышен кусоч�
   }
   outAt = now; outN += 1;
   if (!gateOff) micGate(true);
-  openMicSoon(HOLD_MS);
+  openMicSoon(holdMs);
 }
 // Служебная строка о микрофоне: сколько кусочков звука перевода услышано за разговор / на сколько мс отметка «говорю»
 // опередила звук (с минусом — опоздала) / через сколько мс после конца звука пришла отметка «слушаю» / сколько микрофонов живо.
@@ -593,7 +594,7 @@ function stopTap() {
   if (unhook) unhook();
   if (tap) { tap.stop(); tap = null; }
   micGate(false);
-  outAt = outN = burstAt = spokeAt = endedAt = 0; gA = gB = '-'; gWait = '';
+  outAt = outN = burstAt = spokeAt = endedAt = 0; gA = gB = '-'; gWait = ''; holdMs = HOLD_LONG_MS;
   mics.length = 0; sent.length = 0; pendingStats = ''; agentTag = null; agentMsgAt = 0; muteUntil = 0; phraseFlag = ''; other = 0; resetSeg();
   try { actx && actx.suspend(); } catch {}
 }
@@ -628,8 +629,9 @@ showLang();
 
 function showLive() {
   if (state !== 'active') return;
-  if (mode === 'speaking' || gateOff) show('speaking', 'Перевожу', 'Подождите, пока договорю');   // «Слушаю» — только когда микрофон и правда открыт
-  else show('listening', 'Слушаю', 'Говорите');
+  const heard = outAt > spokeAt - 1000;              // звук этого перевода слышен напрямую: верим ему, а не запаздывающей отметке
+  if (gateOff || (mode === 'speaking' && !heard)) show('speaking', 'Перевожу', 'Подождите, пока договорю');
+  else show('listening', 'Слушаю', 'Говорите');     // «Слушаю» — когда микрофон и правда открыт
 }
 
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -670,6 +672,7 @@ function onMessage(m) {
   if (m.role === 'user' || m.source === 'user') {
     if (!text) return;
     if (addedAt && Date.now() - addedAt < 6000 && text === LAUGH_MSG) return;   // это наш же «смех после фразы» вернулся текстом, а не новая фраза
+    holdMs = HOLD_LONG_MS;                           // каким будет перевод этой фразы, ещё неизвестно
     const ha = onlyLaugh(text);
     if (!ha) { ui.heard.textContent = text; ui.said.textContent = ''; }
     else if (!ui.heard.querySelector('.after')) {    // один только смех: фразу и её перевод с экрана не убираем, ставим отметку после фразы
@@ -709,9 +712,11 @@ function onMessage(m) {
   }
   else {
     const now = Date.now();
+    holdMs = /[.!?…]\s+\S/.test(text) ? HOLD_LONG_MS : HOLD_MS;   // одно предложение: пауз внутри не будет, микрофон можно открыть раньше
     if (!gateOff && mode !== 'speaking' && now - outAt > 1000 && now - endedAt > 1000) {   // текст пришёл раньше звука: сейчас зазвучит перевод
       micGate(true); openMicSoon(TEXT_HOLD_MS);      // если ни звука, ни отметки «говорю» так и не будет, микрофон откроется сам
     }
+    else if (gateOff && gateTimer && now - outAt < 1000) openMicSoon(Math.max(0, outAt + holdMs - now));   // звук уже идёт: считаем от его последнего кусочка
     const lol = onlyLaugh(text), laughed = lol || /\[(laugh|chuckl|giggl)/i.test(raw);
     if (text && !lol) ui.said.textContent = text;    // смех в ответ на смех перевод с экрана не убирает
     addedAt = 0; spent += PER_REPLY;
