@@ -48,9 +48,10 @@
       calc(env(safe-area-inset-left) + 20px);
   }
   header h1 { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; }
-  #langs { display: flex; gap: 8px; margin-top: 12px; }
+  #langs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-top: 12px; }   /* пять языков: три в первом ряду, два во втором */
+  #langs button:nth-child(n+4) { grid-column: span 3; }
   #langs button {
-    appearance: none; flex: 1; min-width: 0; height: 40px; padding: 0 2px; border-radius: 12px;
+    appearance: none; grid-column: span 2; min-width: 0; height: 40px; padding: 0 2px; border-radius: 12px;
     border: 1px solid var(--line); background: transparent; color: var(--muted);
     font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap;
     transition: opacity .15s ease, background-color .1s ease;
@@ -109,6 +110,10 @@
   .foot a { color: var(--muted); font-size: 15px; padding: 8px 0 2px; text-underline-offset: 3px; }
   #voice { appearance: none; border: 0; background: none; font: inherit; font-size: 13px; color: #6B7688; padding: 8px 0 2px; }
 
+  @media (max-height: 700px) {   /* на невысоком экране во время разговора виден только выбранный язык: место нужно фразам */
+    body:not([data-view="idle"]):not([data-view="error"]) #langs button:not(.on) { display: none; }
+    body:not([data-view="idle"]):not([data-view="error"]) #langs button.on { grid-column: 1 / -1; }
+  }
   @media (max-height: 620px) {
     header h1 { font-size: 24px; } #status { font-size: 28px; } .btn { height: 78px; font-size: 23px; } #said { font-size: 21px; }
   }
@@ -122,6 +127,8 @@
       <button type="button" data-lang="tr">Турецкий</button>
       <button type="button" data-lang="en">Английский</button>
       <button type="button" data-lang="es">Испанский</button>
+      <button type="button" data-lang="de">Немецкий</button>
+      <button type="button" data-lang="fr">Французский</button>
     </div>
   </header>
 
@@ -153,18 +160,20 @@
     <div class="foot">
       <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">Пополнить минуты</a>
       <button id="voice" type="button"></button>
-      <span>версия 12</span>
+      <span>версия 13</span>
     </div>
   </footer>
 </main>
 
 <script type="module">
-const VERSION = 12;
+const VERSION = 13;
 // У каждого языка свой переводчик (агент ElevenLabs) со своей инструкцией; голос и остальные настройки у них одинаковые.
 const LANGS = {
   tr: { en: 'Turkish', agent: 'agent_8101m8hjd31kefkbxa7r0vbrbmpk' },
   en: { en: 'English', agent: 'agent_9001m8m47a1mexf84ygnpkesd2dv' },
   es: { en: 'Spanish', agent: 'agent_3001m8m4ggx5e6zvbd8khzsh2dn3' },
+  de: { en: 'German', agent: 'agent_4801m8mzqb7be0h84gy97d25bjn1' },
+  fr: { en: 'French', agent: 'agent_4501m8mzr8g6fzb9fcjq1rqwver6' },
 };
 const LANG_KEY = 'perevodchik.lang';
 let lang = 'tr';
@@ -187,7 +196,7 @@ let sdkPromise = null;
 
 // Примерный остаток минут. Точную цифру знает только сайт ElevenLabs.
 // Здесь оценка: остаток на момент сверки минус то, что наговорено с этой страницы.
-const BALANCE = { credits: 15400, at: '2026-11-29T17:15:00Z' };
+const BALANCE = { credits: 10900, at: '2026-11-30T01:15:00Z' };
 const MONTHLY = 30000;        // столько приходит каждое 28-е число
 const PER_ACTIVE_S = 6.67;    // кредитов в секунду, когда кто-то говорит
 const PER_SILENT_S = 2;       // в тишине (с запасом)
@@ -244,7 +253,7 @@ const TH_LAUGH = 0.055, TH_SHOUT = 0.15;  // оценки модели ступ�
 // фразу молчит (так сказано в его инструкции), а смех переносится на следующую фразу.
 const onlyLaugh = (t) => {
   const w = t.toLowerCase().replace(/[^\p{L}]/gu, '');
-  const c = (w.match(/[хhj]/) || [''])[0];           // по-испански смех пишут через j: «Jajaja»
+  const c = (w.match(lang === 'de' ? /[хh]/ : /[хhj]/) || [''])[0];   // по-испански смех пишут через j: «Jajaja»; а по-немецки «Ja, ja» — это «да, да»
   if (!c || w.length < 4) return false;              // «Ха», «Huh?», «Ajá» — не смех
   const v = c === 'х' ? 'аеиоыэ' : 'aeioáéíó';       // без «у/u»: «Uh-huh» по-английски значит «да»
   return new RegExp('^[' + v + ']*(?:' + c + '[' + v + ']+)+' + c + '?$').test(w) && w.split(c).length > 2;
@@ -668,7 +677,11 @@ function payLaugh(due) {
 function onMessage(m) {
   if (!m || !m.message) return;
   touch(); lastSound = Date.now();
-  const raw = String(m.message), text = raw.replace(/\[[^\]\n]{1,30}\]\s*/g, '').replace(/\s+([.,!?…])/g, '$1').trim();   // на экране — без меток голоса и без пробела перед точкой, который от них остаётся
+  // На экране — без меток голоса и без пробела перед знаком, который от них остаётся. По-французски перед «!» и «?» пробел ставят: его не трогаем.
+  const raw = String(m.message);
+  let text = raw.replace(/\s*\[[^\]\n]{1,30}\]\s*([!?])/g, '$1').replace(/\[[^\]\n]{1,30}\]\s*/g, '')
+    .replace(lang === 'fr' ? /\s+([.,…])/g : /\s+([.,!?…])/g, '$1').trim();
+  if (lang === 'fr') text = text.replace(/ +([!?:;])/g, '\u00A0$1');   // …и не даём ему унести знак на новую строку
   if (m.role === 'user' || m.source === 'user') {
     if (!text) return;
     if (addedAt && Date.now() - addedAt < 6000 && text === LAUGH_MSG) return;   // это наш же «смех после фразы» вернулся текстом, а не новая фраза
